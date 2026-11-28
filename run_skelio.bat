@@ -229,8 +229,8 @@ exit /b 0
 :: HELPER: PASTIKAN NODE_MODULES & DIST FRONTEND SIAP
 :: ============================================================================
 :ensure_node_modules
-if exist "node_modules\vite\dist\node\cli.js" exit /b 0
-if exist "node_modules\vite\package.json" (
+if exist "node_modules\.bin\vite.cmd" if exist "node_modules\vite\bin\vite.js" exit /b 0
+if exist "node_modules\vite" (
     echo [*] Mendeteksi node_modules tidak lengkap, membersihkan ulang...
     rmdir /s /q "node_modules" 2>nul
 )
