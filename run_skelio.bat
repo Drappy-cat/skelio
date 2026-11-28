@@ -33,9 +33,11 @@ if /I "%ARG1%"=="check"     goto mode_check
 
 :menu
 set "BASE_PY=[Belum Terdeteksi]"
-py -3.11 -c "import cv2, ultralytics" >nul 2>nul && set "BASE_PY=py -3.11"
-if "%BASE_PY%"=="[Belum Terdeteksi]" python -c "import cv2, ultralytics" >nul 2>nul && set "BASE_PY=python"
+python -c "import cv2, ultralytics" >nul 2>nul && set "BASE_PY=python"
+if "%BASE_PY%"=="[Belum Terdeteksi]" py -3.13 -c "import cv2, ultralytics" >nul 2>nul && set "BASE_PY=py -3.13"
+if "%BASE_PY%"=="[Belum Terdeteksi]" py -3.11 -c "import cv2, ultralytics" >nul 2>nul && set "BASE_PY=py -3.11"
 if "%BASE_PY%"=="[Belum Terdeteksi]" py -3.10 -c "import cv2, ultralytics" >nul 2>nul && set "BASE_PY=py -3.10"
+if "%BASE_PY%"=="[Belum Terdeteksi]" set "BASE_PY=python"
 
 cls
 echo ====================================================================

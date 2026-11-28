@@ -2056,6 +2056,28 @@
   background: white;
 }
 
+.member-card.member-text-only,
+.advisor-card.member-text-only {
+  display: block;
+  min-height: auto;
+  padding: 18px 20px;
+}
+
+.member-card.member-text-only .member-info h3,
+.advisor-card.member-text-only .member-info h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: #1a1a1a;
+  margin: 0 0 4px 0;
+}
+
+.member-card.member-text-only .member-info p,
+.advisor-card.member-text-only .member-info p {
+  font-size: 13px;
+  color: #7a7a7a;
+  margin: 0;
+}
+
 .member-avatar {
   width: 46px;
   height: 46px;

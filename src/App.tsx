@@ -410,6 +410,28 @@ function StatusBar({ light = false }: { light?: boolean }) {
   )
 }
 
+export interface UserProfile {
+  name: string
+  email: string
+  password?: string
+  studyProgram?: string
+  joinedYear?: string
+}
+
+export const DEFAULT_USER: UserProfile = {
+  name: 'Rizma Indra Pramudya',
+  email: 'rizma@unesa.ac.id',
+  studyProgram: 'S1 Teknik Informatika',
+  joinedYear: '2026',
+}
+
+function getInitials(name: string): string {
+  if (!name) return 'U'
+  const parts = name.trim().split(/\s+/)
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+}
+
 function Welcome({ go }: { go: (screen: Screen) => void }) {
   const { t } = useLanguage()
   return (
@@ -445,17 +467,128 @@ function Welcome({ go }: { go: (screen: Screen) => void }) {
 function AuthScreen({
   mode,
   go,
+  currentUser,
+  onLoginSuccess,
 }: {
   mode: 'login' | 'register'
   go: (screen: Screen) => void
+  currentUser: UserProfile
+  onLoginSuccess: (user: UserProfile) => void
 }) {
   const { t } = useLanguage()
   const [showPassword, setShowPassword] = useState(false)
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [rememberMe, setRememberMe] = useState(true)
+  const [errorMsg, setErrorMsg] = useState('')
   const isLogin = mode === 'login'
+
+  // Pre-fill remembered email and password if available
+  useEffect(() => {
+    try {
+      const savedAuth = localStorage.getItem('skelio_remembered_auth')
+      if (savedAuth) {
+        const parsed = JSON.parse(savedAuth)
+        if (parsed.email) setEmail(parsed.email)
+        if (parsed.password) setPassword(parsed.password)
+        setRememberMe(true)
+      } else if (currentUser?.email) {
+        setEmail(currentUser.email)
+      }
+    } catch {
+      // Ignore
+    }
+  }, [mode, currentUser])
+
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    go('home')
+    setErrorMsg('')
+
+    if (isLogin) {
+      // Ambil user tersimpan atau daftar user
+      let usersDb: Record<string, UserProfile> = {}
+      try {
+        const dbStr = localStorage.getItem('skelio_users_db')
+        if (dbStr) usersDb = JSON.parse(dbStr)
+      } catch {
+        usersDb = {}
+      }
+
+      // Cari user berdasarkan email
+      const normalizedEmail = email.trim().toLowerCase()
+      const existing = usersDb[normalizedEmail] || (currentUser.email?.toLowerCase() === normalizedEmail ? currentUser : null)
+
+      if (existing) {
+        // Jika ada password tersimpan, verifikasi jika user mendaftar
+        if (existing.password && existing.password !== password) {
+          setErrorMsg(t('Kata sandi salah. Silakan coba lagi.'))
+          return
+        }
+        const loggedInUser: UserProfile = {
+          ...existing,
+          email: existing.email || email,
+          name: existing.name || (email.split('@')[0] || 'Pengguna'),
+        }
+
+        if (rememberMe) {
+          localStorage.setItem('skelio_remembered_auth', JSON.stringify({ email, password }))
+        } else {
+          localStorage.removeItem('skelio_remembered_auth')
+        }
+
+        onLoginSuccess(loggedInUser)
+        go('home')
+      } else {
+        // Jika email belum ada di database, login dengan email dan nama dari email
+        const autoName = email.split('@')[0] || 'Pengguna'
+        const newUser: UserProfile = {
+          name: autoName.charAt(0).toUpperCase() + autoName.slice(1),
+          email: email.trim(),
+          password: password,
+          studyProgram: 'S1 Teknik Informatika',
+          joinedYear: '2026',
+        }
+        usersDb[normalizedEmail] = newUser
+        localStorage.setItem('skelio_users_db', JSON.stringify(usersDb))
+
+        if (rememberMe) {
+          localStorage.setItem('skelio_remembered_auth', JSON.stringify({ email, password }))
+        }
+
+        onLoginSuccess(newUser)
+        go('home')
+      }
+    } else {
+      // Register Akun Baru
+      const normalizedEmail = email.trim().toLowerCase()
+      const newUser: UserProfile = {
+        name: name.trim() || 'Pengguna',
+        email: email.trim(),
+        password: password,
+        studyProgram: 'S1 Teknik Informatika',
+        joinedYear: '2026',
+      }
+
+      try {
+        let usersDb: Record<string, UserProfile> = {}
+        const dbStr = localStorage.getItem('skelio_users_db')
+        if (dbStr) usersDb = JSON.parse(dbStr)
+        usersDb[normalizedEmail] = newUser
+        localStorage.setItem('skelio_users_db', JSON.stringify(usersDb))
+      } catch {
+        // Ignore
+      }
+
+      if (rememberMe) {
+        localStorage.setItem('skelio_remembered_auth', JSON.stringify({ email, password }))
+      }
+
+      onLoginSuccess(newUser)
+      go('home')
+    }
   }
+
   return (
     <div className="plain-screen auth-mobile">
       <StatusBar />
@@ -475,13 +608,26 @@ function AuthScreen({
             : 'Mulai perjalanan latihan yang lebih presisi.')}
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="mx-6 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs text-center font-medium">
+          {errorMsg}
+        </div>
+      )}
+
       <form className="mobile-form" onSubmit={submit}>
         {!isLogin && (
           <label>
             <span>{t('Nama lengkap')}</span>
             <div className="input-wrap">
               <Icon name="user" size={19} />
-              <input required type="text" placeholder={t('Masukkan nama lengkap')} />
+              <input
+                required
+                type="text"
+                placeholder={t('Masukkan nama lengkap')}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
             </div>
           </label>
         )}
@@ -489,7 +635,13 @@ function AuthScreen({
           <span>Email</span>
           <div className="input-wrap">
             <Icon name="mail" size={19} />
-            <input required type="email" placeholder="nama@email.com" />
+            <input
+              required
+              type="email"
+              placeholder="nama@email.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
           </div>
         </label>
         <label>
@@ -498,9 +650,11 @@ function AuthScreen({
             <Icon name="lock" size={19} />
             <input
               required
-              minLength={8}
+              minLength={6}
               type={showPassword ? 'text' : 'password'}
-              placeholder={t('Minimal 8 karakter')}
+              placeholder={t('Minimal 6 karakter')}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
             />
             <button type="button" onClick={() => setShowPassword(!showPassword)}>
               <Icon name="eye" size={19} />
@@ -510,26 +664,30 @@ function AuthScreen({
         {isLogin ? (
           <div className="form-inline">
             <label className="check">
-              <input type="checkbox" />
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+              />
               <span>{t('Ingat saya')}</span>
             </label>
             <button type="button" onClick={() => go('forgotPassword')}>{t('Lupa kata sandi?')}</button>
           </div>
         ) : (
           <label className="check terms">
-            <input required type="checkbox" />
+            <input required type="checkbox" defaultChecked />
             <span>
               {t('Saya menyetujui')} <b>{t('Syarat Penggunaan')}</b> {t('dan')} <b>{t('Kebijakan Privasi')}</b>.
             </span>
           </label>
         )}
         <button className="main-button" type="submit">
-              {t(isLogin ? 'Masuk' : 'Buat Akun')} <Icon name="arrow" size={18} />
+          {t(isLogin ? 'Masuk' : 'Buat Akun')} <Icon name="arrow" size={18} />
         </button>
       </form>
       <p className="switch-auth">
         {t(isLogin ? 'Belum punya akun?' : 'Sudah punya akun?')}{' '}
-        <button onClick={() => go(isLogin ? 'register' : 'login')}>
+        <button onClick={() => { setErrorMsg(''); go(isLogin ? 'register' : 'login') }}>
           {t(isLogin ? 'Daftar' : 'Masuk')}
         </button>
       </p>
@@ -537,13 +695,20 @@ function AuthScreen({
   )
 }
 
-function AppHeader({ go }: { go: (screen: Screen) => void }) {
+function AppHeader({
+  go,
+  userName,
+}: {
+  go: (screen: Screen) => void
+  userName: string
+}) {
   const { t } = useLanguage()
+  const firstName = userName ? userName.trim().split(/\s+/)[0] : 'Pengguna'
   return (
     <header className="app-header">
       <div>
         <span>{t('Selamat pagi,')}</span>
-        <h1>Rizma</h1>
+        <h1>{firstName}</h1>
       </div>
       <button className="notification" aria-label="Notifikasi" onClick={() => go('notifications')}>
         <Icon name="bell" />
@@ -558,17 +723,19 @@ function Home({
   activePlan,
   onStartExercise,
   onApplyRecommendation,
+  currentUser,
 }: {
   go: (screen: Screen) => void
   activePlan: TrainingPlan
   onStartExercise: (ex: ExerciseKind) => void
   onApplyRecommendation: (ex: ExerciseKind) => void
+  currentUser: UserProfile
 }) {
   const { t, language } = useLanguage()
   const targetReps = getPlanTotalReps(activePlan)
   return (
     <AppLayout current="home" go={go}>
-      <AppHeader go={go} />
+      <AppHeader go={go} userName={currentUser.name} />
       <section className="streak-card">
         <div className="streak-copy">
           <span>{t('WEEKLY STREAK')}</span>
@@ -1534,8 +1701,24 @@ function Analytics({
   )
 }
 
-function Profile({ go }: { go: (screen: Screen) => void }) {
+function Profile({
+  go,
+  currentUser,
+  sessionCount,
+  totalReps,
+  avgScore,
+  onLogout,
+}: {
+  go: (screen: Screen) => void
+  currentUser: UserProfile
+  sessionCount: number
+  totalReps: number
+  avgScore: number
+  onLogout: () => void
+}) {
   const { t } = useLanguage()
+  const initials = getInitials(currentUser.name)
+
   return (
     <AppLayout current="profile" go={go}>
       <div className="page-mobile-head profile-head">
@@ -1543,22 +1726,22 @@ function Profile({ go }: { go: (screen: Screen) => void }) {
         <h1>{t('Profil')}</h1>
       </div>
       <section className="profile-card">
-        <div className="profile-avatar">RI</div>
-        <h2>Rizma Indra Pramudya</h2>
-        <p>rizma@unesa.ac.id</p>
-        <span>{t('MEMBER SEJAK 2026')}</span>
+        <div className="profile-avatar">{initials}</div>
+        <h2>{currentUser.name}</h2>
+        <p>{currentUser.email}</p>
+        <span>{t('MEMBER SEJAK')} {currentUser.joinedYear || '2026'}</span>
       </section>
       <section className="profile-stats">
-        <div><b>32</b><span>{t('Total sesi')}</span></div>
-        <div><b>486</b><span>{t('Total reps')}</span></div>
-        <div><b>91%</b><span>{t('Avg. skor')}</span></div>
+        <div><b>{sessionCount}</b><span>{t('Total sesi')}</span></div>
+        <div><b>{totalReps}</b><span>{t('Total reps')}</span></div>
+        <div><b>{avgScore}%</b><span>{t('Avg. skor')}</span></div>
       </section>
       <section className="menu-list">
         <button onClick={() => go('editProfile')}><span><Icon name="user" /></span><b>{t('Edit profil')}</b><Icon name="arrow" size={17} /></button>
         <button onClick={() => go('settings')}><span><Icon name="settings" /></span><b>{t('Pengaturan aplikasi')}</b><Icon name="arrow" size={17} /></button>
         <button onClick={() => go('help')}><span><Icon name="help" /></span><b>{t('Bantuan SKELIO')}</b><Icon name="arrow" size={17} /></button>
         <button onClick={() => go('about')}><span><Icon name="users" /></span><b>{t('Tentang kami')}</b><Icon name="arrow" size={17} /></button>
-        <button className="logout" onClick={() => go('welcome')}><span><Icon name="logout" /></span><b>{t('Keluar')}</b></button>
+        <button className="logout" onClick={onLogout}><span><Icon name="logout" /></span><b>{t('Keluar')}</b></button>
       </section>
       <p className="app-version">SKELIO v1.0 · UNESA 2026</p>
     </AppLayout>
@@ -1713,23 +1896,67 @@ function SessionDetail({
   )
 }
 
-function EditProfile({ go }: { go: (screen: Screen) => void }) {
+function EditProfile({
+  go,
+  currentUser,
+  onUpdateUser,
+}: {
+  go: (screen: Screen) => void
+  currentUser: UserProfile
+  onUpdateUser: (updated: UserProfile) => void
+}) {
+  const [name, setName] = useState(currentUser.name)
+  const [email, setEmail] = useState(currentUser.email)
+  const [studyProgram, setStudyProgram] = useState(currentUser.studyProgram || '')
   const [saved, setSaved] = useState(false)
   const [photoName, setPhotoName] = useState('')
   const { t } = useLanguage()
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault()
+    onUpdateUser({
+      ...currentUser,
+      name: name.trim() || currentUser.name,
+      email: email.trim() || currentUser.email,
+      studyProgram: studyProgram.trim() || currentUser.studyProgram,
+    })
+    setSaved(true)
+    setTimeout(() => {
+      setSaved(false)
+      go('profile')
+    }, 900)
+  }
+
   return (
     <DetailLayout title="Edit profil" eyebrow="INFORMASI PRIBADI" back={() => go('profile')}>
       <div className="edit-avatar">
-        <div>RI</div>
+        <div>{getInitials(name || currentUser.name)}</div>
         <label>
           {photoName || t('Ubah foto')}
           <input type="file" accept="image/*" onChange={(event) => setPhotoName(event.target.files?.[0]?.name || '')} />
         </label>
       </div>
-      <form className="mobile-form compact-form" onSubmit={(event) => { event.preventDefault(); setSaved(true) }}>
-        <label><span>{t('Nama lengkap')}</span><div className="input-wrap"><Icon name="user" size={19} /><input required defaultValue="Rizma Indra Pramudya" /></div></label>
-        <label><span>Email</span><div className="input-wrap"><Icon name="mail" size={19} /><input required type="email" defaultValue="rizma@unesa.ac.id" /></div></label>
-        <label><span>{t('Program studi')}</span><div className="input-wrap text-input"><input defaultValue="S1 Teknik Informatika" /></div></label>
+      <form className="mobile-form compact-form" onSubmit={handleSubmit}>
+        <label>
+          <span>{t('Nama lengkap')}</span>
+          <div className="input-wrap">
+            <Icon name="user" size={19} />
+            <input required value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+        </label>
+        <label>
+          <span>Email</span>
+          <div className="input-wrap">
+            <Icon name="mail" size={19} />
+            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          </div>
+        </label>
+        <label>
+          <span>{t('Program studi')}</span>
+          <div className="input-wrap text-input">
+            <input value={studyProgram} onChange={(e) => setStudyProgram(e.target.value)} placeholder="Contoh: S1 Teknik Informatika" />
+          </div>
+        </label>
         {saved && <p className="saved-message">{t('Perubahan profil berhasil disimpan.')}</p>}
         <button className="main-button" type="submit">{t('Simpan perubahan')}</button>
       </form>
@@ -1820,13 +2047,25 @@ function About({ go }: { go: (screen: Screen) => void }) {
           <p>{t('SKELIO merupakan proyek Kelompok 11 untuk mata kuliah Big Data, Program Studi S1 Teknik Informatika, Universitas Negeri Surabaya.')}</p>
         </div>
       </section>
+
+      {/* Dosen Pembimbing ditaruh di paling atas */}
+      <article className="member-card member-text-only" style={{ marginBottom: '16px' }}>
+        <div className="member-info">
+          <p style={{ fontSize: '12px', color: '#898b91', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '4px' }}>
+            {t('Dosen pembimbing')}
+          </p>
+          <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: '#1a1a1a' }}>
+            Saifudin Yahya, S.Kom., M.T.I
+          </h3>
+        </div>
+      </article>
+
       <div className="team-section-title">
         <span>{t('ANGGOTA TIM')}</span>
       </div>
       <section className="member-list">
         {teamMembers.map((member) => (
-          <article className="member-card" key={member.nim}>
-            <div className="member-avatar">{member.initials}</div>
+          <article className="member-card member-text-only" key={member.nim}>
             <div className="member-info">
               <h3>{member.name}</h3>
               <p>NIM {member.nim}</p>
@@ -1834,10 +2073,7 @@ function About({ go }: { go: (screen: Screen) => void }) {
           </article>
         ))}
       </section>
-      <div className="advisor-card">
-        <div>SY</div>
-        <span><small>{t('Dosen pembimbing')}</small><b>Saifudin Yahya, S.Kom., M.T.I</b></span>
-      </div>
+
       <div className="unesa-note">
         <div>
           <b>{t('Kelompok 11 · Big Data')}</b>
@@ -1890,7 +2126,32 @@ function AppLayout({
 }
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>('welcome')
+  const [currentUser, setCurrentUser] = useState<UserProfile>(() => {
+    try {
+      const savedUser = localStorage.getItem('skelio_current_user')
+      if (savedUser) return JSON.parse(savedUser)
+    } catch {
+      // Fallback
+    }
+    return DEFAULT_USER
+  })
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('skelio_is_logged_in') === 'true'
+    } catch {
+      return false
+    }
+  })
+  const [screen, setScreen] = useState<Screen>(() => {
+    try {
+      if (localStorage.getItem('skelio_is_logged_in') === 'true') {
+        return 'home'
+      }
+    } catch {
+      // Fallback
+    }
+    return 'welcome'
+  })
   const [previousScreen, setPreviousScreen] = useState<Screen>('home')
   const [sessions, setSessions] = useState<SessionRecord[]>(() => {
     try {
@@ -2039,7 +2300,56 @@ export default function App() {
     go('trainingPlan')
   }
 
+  const handleLoginSuccess = (user: UserProfile) => {
+    setCurrentUser(user)
+    setIsLoggedIn(true)
+    try {
+      localStorage.setItem('skelio_current_user', JSON.stringify(user))
+      localStorage.setItem('skelio_is_logged_in', 'true')
+    } catch (e) {
+      console.warn('Gagal menyimpan sesi login:', e)
+    }
+    go('home')
+  }
+
+  const handleUpdateUser = (updated: UserProfile) => {
+    setCurrentUser(updated)
+    try {
+      localStorage.setItem('skelio_current_user', JSON.stringify(updated))
+      const storedUsers = localStorage.getItem('skelio_users_db')
+      if (storedUsers) {
+        const users: UserProfile[] = JSON.parse(storedUsers)
+        const idx = users.findIndex((u) => u.email.toLowerCase() === updated.email.toLowerCase() || u.id === updated.id)
+        if (idx >= 0) {
+          users[idx] = { ...users[idx], ...updated }
+        } else {
+          users.push(updated)
+        }
+        localStorage.setItem('skelio_users_db', JSON.stringify(users))
+      }
+    } catch (e) {
+      console.warn('Gagal update user:', e)
+    }
+  }
+
+  const handleLogout = () => {
+    setIsLoggedIn(false)
+    try {
+      localStorage.removeItem('skelio_is_logged_in')
+    } catch (e) {
+      console.warn('Gagal logout:', e)
+    }
+    go('login')
+  }
+
   const go = (next: Screen) => {
+    // Jika belum login dan mencoba membuka screen internal, redirect ke login
+    const authScreens: Screen[] = ['welcome', 'login', 'register', 'forgotPassword']
+    if (!isLoggedIn && !authScreens.includes(next)) {
+      setPreviousScreen(screen)
+      setScreen('login')
+      return
+    }
     setPreviousScreen(screen)
     setScreen(next)
     document.querySelector('.scroll-content')?.scrollTo({ top: 0 })
@@ -2064,17 +2374,22 @@ export default function App() {
     go('sessionDetail')
   }
 
+  // Hitung metrik profil
+  const totalReps = sessions.reduce((acc, s) => acc + s.repCount, 0)
+  const avgScore = sessions.length > 0 ? Math.round(sessions.reduce((acc, s) => acc + s.score, 0) / sessions.length) : 0
+
   return (
     <LanguageContext.Provider value={{ language, setLanguage }}>
       <div className="mobile-stage">
         <div className="phone-app">
           {screen === 'welcome' && <Welcome go={go} />}
-          {screen === 'login' && <AuthScreen mode="login" go={go} />}
-          {screen === 'register' && <AuthScreen mode="register" go={go} />}
+          {screen === 'login' && <AuthScreen mode="login" go={go} currentUser={currentUser} onLoginSuccess={handleLoginSuccess} />}
+          {screen === 'register' && <AuthScreen mode="register" go={go} currentUser={currentUser} onLoginSuccess={handleLoginSuccess} />}
           {screen === 'forgotPassword' && <ForgotPassword go={go} />}
           {screen === 'home' && (
             <Home
               go={go}
+              currentUser={currentUser}
               activePlan={activePlan}
               onStartExercise={startExercise}
               onApplyRecommendation={handleApplyQuickRecommendation}
@@ -2103,9 +2418,18 @@ export default function App() {
           {screen === 'history' && <History go={go} openSession={openSession} sessionList={sessions} />}
           {screen === 'analytics' && <Analytics go={go} sessionList={sessions} />}
           {screen === 'sessionDetail' && <SessionDetail go={go} session={selectedSession} />}
-          {screen === 'profile' && <Profile go={go} />}
+          {screen === 'profile' && (
+            <Profile
+              go={go}
+              currentUser={currentUser}
+              sessionCount={sessions.length}
+              totalReps={totalReps}
+              avgScore={avgScore}
+              onLogout={handleLogout}
+            />
+          )}
           {screen === 'notifications' && <Notifications go={go} openSession={openSession} firstSession={sessions[0]} />}
-          {screen === 'editProfile' && <EditProfile go={go} />}
+          {screen === 'editProfile' && <EditProfile go={go} currentUser={currentUser} onUpdateUser={handleUpdateUser} />}
           {screen === 'settings' && <Settings go={go} backTo={previousScreen === 'analyze' ? 'analyze' : 'profile'} />}
           {screen === 'help' && <Help go={go} />}
           {screen === 'about' && <About go={go} />}
