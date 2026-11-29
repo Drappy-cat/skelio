@@ -883,7 +883,7 @@ function Analyze({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const localVideoRef = useRef<HTMLVideoElement>(null)
   const localStreamRef = useRef<MediaStream | null>(null)
-
+  
   // Real-time AI Telemetry dari Backend SKELIO
   const [telemetry, setTelemetry] = useState({
     fps: 0,
@@ -1138,8 +1138,9 @@ function Analyze({
           <div className="flex items-center gap-2">
             <button
               onClick={() => setShowSkeleton(!showSkeleton)}
-              className={`text-[10px] px-2 py-1 rounded font-medium border ${showSkeleton ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-800 border-slate-700 text-slate-400'
-                }`}
+              className={`text-[10px] px-2 py-1 rounded font-medium border ${
+                showSkeleton ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
               title="Aktifkan/Nonaktifkan Tampilan Skeleton AI"
             >
               Skeleton {showSkeleton ? 'ON' : 'OFF'}
@@ -1226,22 +1227,25 @@ function Analyze({
           <div className="flex items-center gap-1.5 overflow-x-auto">
             <button
               onClick={() => handleSourceChange('webcam')}
-              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${videoSource === 'webcam' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
-                }`}
+              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+                videoSource === 'webcam' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
+              }`}
             >
               🎥 Live Webcam
             </button>
             <button
               onClick={() => handleSourceChange('pushup_demo')}
-              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${videoSource === 'pushup_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
-                }`}
+              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+                videoSource === 'pushup_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
+              }`}
             >
               🎬 Demo Pushup
             </button>
             <button
               onClick={() => handleSourceChange('squat_demo')}
-              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${videoSource === 'squat_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
-                }`}
+              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+                videoSource === 'squat_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
+              }`}
             >
               🎬 Demo Squat
             </button>
@@ -2367,18 +2371,18 @@ export default function App() {
     const nextPlan: TrainingPlan = existingForEx
       ? existingForEx
       : {
-        id: `plan-${ex.toLowerCase()}-${Date.now()}`,
-        name: `${ex} Target`,
-        description: rec.description,
-        exercise: ex,
-        difficulty: rec.difficulty,
-        targetMinutes: rec.targetMinutes,
-        sets: rec.sets.map((s, idx) => ({
-          id: `set-${Date.now()}-${idx}`,
-          reps: s.reps,
-          restSeconds: s.restSeconds,
-        })),
-      }
+          id: `plan-${ex.toLowerCase()}-${Date.now()}`,
+          name: `${ex} Target`,
+          description: rec.description,
+          exercise: ex,
+          difficulty: rec.difficulty,
+          targetMinutes: rec.targetMinutes,
+          sets: rec.sets.map((s, idx) => ({
+            id: `set-${Date.now()}-${idx}`,
+            reps: s.reps,
+            restSeconds: s.restSeconds,
+          })),
+        }
     const exists = plans.some((p) => p.id === nextPlan.id)
     const nextPlans = exists ? plans : [nextPlan, ...plans]
     persistPlans(nextPlans, nextPlan.id)
