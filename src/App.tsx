@@ -1,6 +1,10 @@
 import { createContext, FormEvent, ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import pushupHero from './assets/pushup-hero.png'
 import skelioLogo from './assets/skelio-logo.webp'
+import {
+  CircularAvatar,
+  ProfilePhotoModal,
+} from './ProfilePhotoPicker'
 import { TrainingPlanScreen } from './TrainingPlanScreen'
 import {
   DEFAULT_TRAINING_PLANS,
@@ -416,6 +420,7 @@ export interface UserProfile {
   password?: string
   studyProgram?: string
   joinedYear?: string
+  avatarUrl?: string
 }
 
 export const DEFAULT_USER: UserProfile = {
@@ -423,13 +428,6 @@ export const DEFAULT_USER: UserProfile = {
   email: 'rizma@unesa.ac.id',
   studyProgram: 'S1 Teknik Informatika',
   joinedYear: '2026',
-}
-
-function getInitials(name: string): string {
-  if (!name) return 'U'
-  const parts = name.trim().split(/\s+/)
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
 function Welcome({ go }: { go: (screen: Screen) => void }) {
@@ -885,7 +883,7 @@ function Analyze({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const localVideoRef = useRef<HTMLVideoElement>(null)
   const localStreamRef = useRef<MediaStream | null>(null)
-  
+
   // Real-time AI Telemetry dari Backend SKELIO
   const [telemetry, setTelemetry] = useState({
     fps: 0,
@@ -1140,9 +1138,8 @@ function Analyze({
           <div className="flex items-center gap-2">
             <button
               onClick={() => setShowSkeleton(!showSkeleton)}
-              className={`text-[10px] px-2 py-1 rounded font-medium border ${
-                showSkeleton ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-800 border-slate-700 text-slate-400'
-              }`}
+              className={`text-[10px] px-2 py-1 rounded font-medium border ${showSkeleton ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
               title="Aktifkan/Nonaktifkan Tampilan Skeleton AI"
             >
               Skeleton {showSkeleton ? 'ON' : 'OFF'}
@@ -1229,25 +1226,22 @@ function Analyze({
           <div className="flex items-center gap-1.5 overflow-x-auto">
             <button
               onClick={() => handleSourceChange('webcam')}
-              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
-                videoSource === 'webcam' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
-              }`}
+              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${videoSource === 'webcam' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
+                }`}
             >
               🎥 Live Webcam
             </button>
             <button
               onClick={() => handleSourceChange('pushup_demo')}
-              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
-                videoSource === 'pushup_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
-              }`}
+              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${videoSource === 'pushup_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
+                }`}
             >
               🎬 Demo Pushup
             </button>
             <button
               onClick={() => handleSourceChange('squat_demo')}
-              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
-                videoSource === 'squat_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
-              }`}
+              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${videoSource === 'squat_demo' ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:text-white'
+                }`}
             >
               🎬 Demo Squat
             </button>
@@ -1708,6 +1702,7 @@ function Profile({
   totalReps,
   avgScore,
   onLogout,
+  onUpdateUser,
 }: {
   go: (screen: Screen) => void
   currentUser: UserProfile
@@ -1715,10 +1710,11 @@ function Profile({
   totalReps: number
   avgScore: number
   onLogout: () => void
+  onUpdateUser: (updated: UserProfile) => void
 }) {
-  const { t } = useLanguage()
-  const initials = getInitials(currentUser.name)
-
+  const { t, language } = useLanguage()
+  const [photoModalOpen, setPhotoModalOpen] = useState(false)
+  const [photoSaved, setPhotoSaved] = useState(false)
   return (
     <AppLayout current="profile" go={go}>
       <div className="page-mobile-head profile-head">
@@ -1726,11 +1722,47 @@ function Profile({
         <h1>{t('Profil')}</h1>
       </div>
       <section className="profile-card">
-        <div className="profile-avatar">{initials}</div>
+        <CircularAvatar
+          name={currentUser.name}
+          avatarUrl={currentUser.avatarUrl}
+          variant="profile"
+          onEditClick={() => {
+            setPhotoSaved(false)
+            setPhotoModalOpen(true)
+          }}
+          ariaLabel={language === 'en' ? 'Change profile photo' : 'Ganti foto profil'}
+        />
+        <button
+          type="button"
+          className="profile-photo-link"
+          onClick={() => {
+            setPhotoSaved(false)
+            setPhotoModalOpen(true)
+          }}
+        >
+          {t('Ubah foto')}
+        </button>
         <h2>{currentUser.name}</h2>
         <p>{currentUser.email}</p>
         <span>{t('MEMBER SEJAK')} {currentUser.joinedYear || '2026'}</span>
+        {photoSaved && (
+          <p className="saved-message profile-photo-saved">
+            {language === 'en' ? 'Profile photo saved successfully.' : 'Foto profil berhasil disimpan.'}
+          </p>
+        )}
       </section>
+      <ProfilePhotoModal
+        open={photoModalOpen}
+        name={currentUser.name}
+        currentAvatarUrl={currentUser.avatarUrl}
+        lang={language}
+        onClose={() => setPhotoModalOpen(false)}
+        onSave={(nextAvatarUrl) => {
+          onUpdateUser({ ...currentUser, avatarUrl: nextAvatarUrl })
+          setPhotoModalOpen(false)
+          setPhotoSaved(true)
+        }}
+      />
       <section className="profile-stats">
         <div><b>{sessionCount}</b><span>{t('Total sesi')}</span></div>
         <div><b>{totalReps}</b><span>{t('Total reps')}</span></div>
@@ -1908,58 +1940,112 @@ function EditProfile({
   const [name, setName] = useState(currentUser.name)
   const [email, setEmail] = useState(currentUser.email)
   const [studyProgram, setStudyProgram] = useState(currentUser.studyProgram || '')
+  const [draftAvatarUrl, setDraftAvatarUrl] = useState<string | undefined>(currentUser.avatarUrl)
   const [saved, setSaved] = useState(false)
-  const [photoName, setPhotoName] = useState('')
-  const { t } = useLanguage()
+  const [photoModalOpen, setPhotoModalOpen] = useState(false)
+  const { t, language } = useLanguage()
 
-  const handleSubmit = (event: React.FormEvent) => {
+  const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     onUpdateUser({
       ...currentUser,
       name: name.trim() || currentUser.name,
       email: email.trim() || currentUser.email,
       studyProgram: studyProgram.trim() || currentUser.studyProgram,
+      avatarUrl: draftAvatarUrl,
     })
     setSaved(true)
-    setTimeout(() => {
-      setSaved(false)
-      go('profile')
-    }, 900)
   }
 
   return (
     <DetailLayout title="Edit profil" eyebrow="INFORMASI PRIBADI" back={() => go('profile')}>
       <div className="edit-avatar">
-        <div>{getInitials(name || currentUser.name)}</div>
-        <label>
-          {photoName || t('Ubah foto')}
-          <input type="file" accept="image/*" onChange={(event) => setPhotoName(event.target.files?.[0]?.name || '')} />
-        </label>
+        <CircularAvatar
+          name={name || currentUser.name}
+          avatarUrl={draftAvatarUrl}
+          variant="edit"
+          onEditClick={() => {
+            setSaved(false)
+            setPhotoModalOpen(true)
+          }}
+          ariaLabel={language === 'en' ? 'Change profile photo' : 'Ganti foto profil'}
+        />
+        <button
+          type="button"
+          className="edit-avatar-btn"
+          onClick={() => {
+            setSaved(false)
+            setPhotoModalOpen(true)
+          }}
+        >
+          {t('Ubah foto')} · {language === 'en' ? 'Camera / Laptop' : 'Kamera / Laptop'}
+        </button>
       </div>
       <form className="mobile-form compact-form" onSubmit={handleSubmit}>
         <label>
           <span>{t('Nama lengkap')}</span>
           <div className="input-wrap">
             <Icon name="user" size={19} />
-            <input required value={name} onChange={(e) => setName(e.target.value)} />
+            <input
+              required
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value)
+                setSaved(false)
+              }}
+            />
           </div>
         </label>
         <label>
           <span>Email</span>
           <div className="input-wrap">
             <Icon name="mail" size={19} />
-            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value)
+                setSaved(false)
+              }}
+            />
           </div>
         </label>
         <label>
           <span>{t('Program studi')}</span>
           <div className="input-wrap text-input">
-            <input value={studyProgram} onChange={(e) => setStudyProgram(e.target.value)} placeholder="Contoh: S1 Teknik Informatika" />
+            <input
+              value={studyProgram}
+              onChange={(e) => {
+                setStudyProgram(e.target.value)
+                setSaved(false)
+              }}
+              placeholder="Contoh: S1 Teknik Informatika"
+            />
           </div>
         </label>
         {saved && <p className="saved-message">{t('Perubahan profil berhasil disimpan.')}</p>}
         <button className="main-button" type="submit">{t('Simpan perubahan')}</button>
       </form>
+      <ProfilePhotoModal
+        open={photoModalOpen}
+        name={name || currentUser.name}
+        currentAvatarUrl={draftAvatarUrl}
+        lang={language}
+        onClose={() => setPhotoModalOpen(false)}
+        onSave={(nextAvatarUrl) => {
+          setDraftAvatarUrl(nextAvatarUrl)
+          onUpdateUser({
+            ...currentUser,
+            name: name.trim() || currentUser.name,
+            email: email.trim() || currentUser.email,
+            studyProgram: studyProgram.trim() || currentUser.studyProgram,
+            avatarUrl: nextAvatarUrl,
+          })
+          setPhotoModalOpen(false)
+          setSaved(true)
+        }}
+      />
     </DetailLayout>
   )
 }
@@ -2281,18 +2367,18 @@ export default function App() {
     const nextPlan: TrainingPlan = existingForEx
       ? existingForEx
       : {
-          id: `plan-${ex.toLowerCase()}-${Date.now()}`,
-          name: `${ex} Target`,
-          description: rec.description,
-          exercise: ex,
-          difficulty: rec.difficulty,
-          targetMinutes: rec.targetMinutes,
-          sets: rec.sets.map((s, idx) => ({
-            id: `set-${Date.now()}-${idx}`,
-            reps: s.reps,
-            restSeconds: s.restSeconds,
-          })),
-        }
+        id: `plan-${ex.toLowerCase()}-${Date.now()}`,
+        name: `${ex} Target`,
+        description: rec.description,
+        exercise: ex,
+        difficulty: rec.difficulty,
+        targetMinutes: rec.targetMinutes,
+        sets: rec.sets.map((s, idx) => ({
+          id: `set-${Date.now()}-${idx}`,
+          reps: s.reps,
+          restSeconds: s.restSeconds,
+        })),
+      }
     const exists = plans.some((p) => p.id === nextPlan.id)
     const nextPlans = exists ? plans : [nextPlan, ...plans]
     persistPlans(nextPlans, nextPlan.id)
@@ -2318,14 +2404,22 @@ export default function App() {
       localStorage.setItem('skelio_current_user', JSON.stringify(updated))
       const storedUsers = localStorage.getItem('skelio_users_db')
       if (storedUsers) {
-        const users: UserProfile[] = JSON.parse(storedUsers)
-        const idx = users.findIndex((u) => u.email.toLowerCase() === updated.email.toLowerCase() || u.id === updated.id)
-        if (idx >= 0) {
-          users[idx] = { ...users[idx], ...updated }
-        } else {
-          users.push(updated)
+        const parsed = JSON.parse(storedUsers)
+        if (Array.isArray(parsed)) {
+          const users: UserProfile[] = parsed
+          const idx = users.findIndex((u) => u.email.toLowerCase() === updated.email.toLowerCase())
+          if (idx >= 0) {
+            users[idx] = { ...users[idx], ...updated }
+          } else {
+            users.push(updated)
+          }
+          localStorage.setItem('skelio_users_db', JSON.stringify(users))
+        } else if (parsed && typeof parsed === 'object') {
+          const normalizedEmail = updated.email.trim().toLowerCase()
+          const usersDb = parsed as Record<string, UserProfile>
+          usersDb[normalizedEmail] = { ...(usersDb[normalizedEmail] || {}), ...updated }
+          localStorage.setItem('skelio_users_db', JSON.stringify(usersDb))
         }
-        localStorage.setItem('skelio_users_db', JSON.stringify(users))
       }
     } catch (e) {
       console.warn('Gagal update user:', e)
@@ -2426,10 +2520,13 @@ export default function App() {
               totalReps={totalReps}
               avgScore={avgScore}
               onLogout={handleLogout}
+              onUpdateUser={handleUpdateUser}
             />
           )}
           {screen === 'notifications' && <Notifications go={go} openSession={openSession} firstSession={sessions[0]} />}
-          {screen === 'editProfile' && <EditProfile go={go} currentUser={currentUser} onUpdateUser={handleUpdateUser} />}
+          {screen === 'editProfile' && (
+            <EditProfile go={go} currentUser={currentUser} onUpdateUser={handleUpdateUser} />
+          )}
           {screen === 'settings' && <Settings go={go} backTo={previousScreen === 'analyze' ? 'analyze' : 'profile'} />}
           {screen === 'help' && <Help go={go} />}
           {screen === 'about' && <About go={go} />}
