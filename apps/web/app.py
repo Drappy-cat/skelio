@@ -15,7 +15,7 @@ ROOT_DIR = os.path.abspath(os.path.join(BASE_DIR, '..', '..'))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from core.biomechanical_pipeline import BiomechanicalPipeline
+from core.biomechanical_pipeline import BiomechanicalPipeline, ThreadedWebcam, resolve_pose_model
 
 DIST_DIR = os.path.join(ROOT_DIR, 'dist')
 app = Flask(
@@ -38,14 +38,30 @@ def add_cors_headers(response):
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
-# Global State
+# Global State & Optimasi Streaming Fase 1
 pipeline = None
 camera_lock = threading.Lock()
 current_source = "webcam"
 uploaded_filename = None
 cap = None
+source_is_webcam = True
+source_generation = 0
+source_video_fps = 24.0
 is_running = True
+
+# Event-driven MJPEG Broadcaster (bebas polling time.sleep & bebas frame duplikat)
+frame_cond = threading.Condition()
 last_frame_bytes = None
+frame_seq = 0
+active_viewers = 0
+viewers_lock = threading.Lock()
+last_telemetry_ping = 0.0
+
+# Konfigurasi Render & Performa (dapat dioverride via env var)
+render_skeleton = True
+render_hud = os.environ.get("SKELIO_WEB_HUD", "0").strip() == "1"
+JPEG_QUALITY = max(40, min(95, int(os.environ.get("SKELIO_JPEG_QUALITY", "70"))))
+DEMO_MAX_FPS = float(os.environ.get("SKELIO_DEMO_MAX_FPS", "30"))  # 0 = tanpa batas
 
 # Sesi Latihan & Timer
 session_is_active = False
@@ -63,109 +79,185 @@ DEMO_VIDEOS = {
 
 pipeline_lock = threading.Lock()
 
+
 def get_pipeline():
     global pipeline
     if pipeline is None:
         with pipeline_lock:
             if pipeline is None:
-                candidates = [
-                    os.path.join(ROOT_DIR, "models", "best_calisthenics_pose.pt"),
-                    os.path.join(ROOT_DIR, "models", "trained_weights", "yolo11m-pose", "weights", "best.pt"),
-                    r"C:\Users\Lenovo\Downloads\Dataset Video\training\runs\pose_models\yolo11m-pose\weights\best.pt",
-                    os.path.join(ROOT_DIR, "yolo11n-pose.pt"),
-                ]
-                model_path = next((p for p in candidates if os.path.exists(p)), candidates[-1])
-                pipeline = BiomechanicalPipeline(pose_model_path=model_path)
+                model_path = resolve_pose_model(ROOT_DIR)
+                env_imgsz = os.environ.get("SKELIO_IMGSZ")
+                imgsz = int(env_imgsz) if env_imgsz else None
+                pipe = BiomechanicalPipeline(pose_model_path=model_path, imgsz=imgsz)
+                # Warmup 1 frame dummy agar koneksi pertama tidak terkena cold-start
+                try:
+                    dummy = np.zeros((pipe.imgsz, pipe.imgsz, 3), dtype=np.uint8)
+                    pipe.stage1_extract_and_smooth(dummy)
+                    pipe.persons.clear()
+                except Exception:
+                    pass
+                pipeline = pipe
     return pipeline
 
-def open_capture(source_key):
+
+def _release_capture_unlocked():
     global cap
     if cap is not None:
         try:
             cap.release()
         except Exception:
             pass
+        cap = None
+
+
+def open_capture(source_key):
+    """Membuka sumber capture (harus dipanggil saat memegang camera_lock)."""
+    global cap, source_is_webcam, source_generation, source_video_fps
+    _release_capture_unlocked()
+    source_generation += 1
 
     if source_key == "webcam":
-        c = cv2.VideoCapture(0)
-        c.set(cv2.CAP_PROP_FRAME_WIDTH, 854)
-        c.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        c.set(cv2.CAP_PROP_FPS, 30)
+        c = ThreadedWebcam(0, width=640, height=480, fps=30).start()
+        source_is_webcam = True
+        source_video_fps = 30.0
     elif source_key in DEMO_VIDEOS:
         video_path = DEMO_VIDEOS[source_key]
         if os.path.exists(video_path):
             c = cv2.VideoCapture(video_path)
+            source_is_webcam = False
+            fps_meta = float(c.get(cv2.CAP_PROP_FPS) or 0.0)
+            source_video_fps = fps_meta if 5.0 <= fps_meta <= 120.0 else 24.0
         else:
-            c = cv2.VideoCapture(0)
+            c = ThreadedWebcam(0, width=640, height=480, fps=30).start()
+            source_is_webcam = True
+            source_video_fps = 30.0
     else:
-        # File video yang di-upload atau path absolut
         if os.path.exists(source_key):
             c = cv2.VideoCapture(source_key)
+            source_is_webcam = False
+            fps_meta = float(c.get(cv2.CAP_PROP_FPS) or 0.0)
+            source_video_fps = fps_meta if 5.0 <= fps_meta <= 120.0 else 24.0
         else:
-            c = cv2.VideoCapture(0)
+            c = ThreadedWebcam(0, width=640, height=480, fps=30).start()
+            source_is_webcam = True
+            source_video_fps = 30.0
 
     cap = c
     return cap
 
+
+def _has_active_consumer() -> bool:
+    if session_is_active:
+        return True
+    with viewers_lock:
+        if active_viewers > 0:
+            return True
+    return (time.time() - last_telemetry_ping) < 5.0
+
+
 def stream_worker():
-    """Background worker untuk membaca frame video, inferensi AI, dan encode MJPEG."""
-    global cap, last_frame_bytes, is_running, current_source, workout_history, last_rep_recorded
+    """Background worker berlatensi rendah: capture decoupled, inferensi lock-free, broadcast via Condition."""
+    global cap, last_frame_bytes, frame_seq, is_running, current_source
+    global workout_history, last_rep_recorded
 
     pipe = get_pipeline()
-    open_capture(current_source)
+    last_cam_frame_id = 0
+    seen_generation = -1
 
     while is_running:
+        # Hemat CPU: tidur ringan jika tidak ada klien /video_feed atau polling /api/telemetry aktif
+        if not _has_active_consumer():
+            time.sleep(0.08)
+            continue
+
+        loop_start = time.perf_counter()
+
+        # 1. Ambil frame secepat mungkin (camera_lock hanya dipegang saat akses cap, BUKAN saat inferensi!)
         with camera_lock:
             if cap is None or not cap.isOpened():
-                time.sleep(0.05)
-                continue
+                open_capture(current_source)
+            local_cap = cap
+            local_is_webcam = source_is_webcam
+            local_source = current_source
+            local_gen = source_generation
+            local_demo_fps = source_video_fps
 
-            ret, frame = cap.read()
+        if local_gen != seen_generation:
+            last_cam_frame_id = 0
+            seen_generation = local_gen
+
+        if local_cap is None or not local_cap.isOpened():
+            time.sleep(0.05)
+            continue
+
+        if local_is_webcam:
+            ret, frame, new_fid = local_cap.read_latest(last_frame_id=last_cam_frame_id, timeout=0.15)
             if not ret or frame is None:
-                # Jika video demo/upload habis, loop kembali ke awal
-                if current_source != "webcam":
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                continue
+            last_cam_frame_id = new_fid
+        else:
+            with camera_lock:
+                if cap is not local_cap or not local_cap.isOpened():
                     continue
-                else:
-                    time.sleep(0.03)
+                ret, frame = local_cap.read()
+                if not ret or frame is None:
+                    if local_source != "webcam":
+                        local_cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     continue
 
-            # Process frame melalui AI Pipeline SKELIO
-            try:
-                annotated = pipe.process_frame(frame)
-            except Exception as e:
-                annotated = frame
+        # 2. Inferensi AI & rendering ringan di luar camera_lock
+        try:
+            annotated = pipe.process_frame(
+                frame,
+                draw_skeleton=render_skeleton,
+                draw_hud=render_hud,
+            )
+        except Exception:
+            annotated = frame
 
-            # Catat repetisi baru ke workout_history jika ada penambahan
-            now_iso = time.strftime("%H:%M:%S")
-            for tid, pstate in pipe.persons.items():
-                prev_reps = last_rep_recorded.get(tid, 0)
-                if pstate.rep_count > prev_reps:
-                    is_clean = (pstate.clean_reps > 0 and not pstate.current_rep_fault)
-                    status_text = getattr(pstate, 'status', "BERLATIH")
-                    rep_entry = {
-                        "id": len(workout_history) + 1,
-                        "time": now_iso,
-                        "track_id": tid,
-                        "exercise": pstate.exercise_mode,
-                        "rep_number": pstate.rep_count,
-                        "depth_pct": round(float(pstate.depth_pct), 1),
-                        "angle_deg": round(float(getattr(pstate, 'primary_angle', 0.0)), 1),
-                        "posture_angle": round(float(getattr(pstate, 'posture_angle', 0.0)), 1),
-                        "status": "Bersih (Clean)" if is_clean else status_text,
-                        "is_clean": is_clean,
-                        "raw_fault": status_text if not is_clean else None,
-                        "quality_badge": "success" if is_clean else "warning"
-                    }
-                    workout_history.append(rep_entry)
-                    last_rep_recorded[tid] = pstate.rep_count
+        # 3. Catat repetisi baru ke workout_history jika ada penambahan
+        now_iso = time.strftime("%H:%M:%S")
+        for tid, pstate in list(pipe.persons.items()):
+            prev_reps = last_rep_recorded.get(tid, 0)
+            if pstate.rep_count > prev_reps:
+                is_clean = (pstate.clean_reps > 0 and not pstate.current_rep_fault)
+                status_text = getattr(pstate, 'status', "BERLATIH")
+                rep_entry = {
+                    "id": len(workout_history) + 1,
+                    "time": now_iso,
+                    "track_id": tid,
+                    "exercise": pstate.exercise_mode,
+                    "rep_number": pstate.rep_count,
+                    "depth_pct": round(float(pstate.depth_pct), 1),
+                    "angle_deg": round(float(getattr(pstate, 'primary_angle', 0.0)), 1),
+                    "posture_angle": round(float(getattr(pstate, 'posture_angle', 0.0)), 1),
+                    "status": "Bersih (Clean)" if is_clean else status_text,
+                    "is_clean": is_clean,
+                    "raw_fault": status_text if not is_clean else None,
+                    "quality_badge": "success" if is_clean else "warning"
+                }
+                workout_history.append(rep_entry)
+                last_rep_recorded[tid] = pstate.rep_count
 
-            # JPEG Compression untuk live web streaming
-            ret_enc, buffer = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        # 4. Encode JPEG hanya jika ada viewer /video_feed aktif, lalu notify semua subscriber
+        with viewers_lock:
+            need_encode = active_viewers > 0
+
+        if need_encode:
+            ret_enc, buffer = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
             if ret_enc:
-                last_frame_bytes = buffer.tobytes()
+                with frame_cond:
+                    last_frame_bytes = buffer.tobytes()
+                    frame_seq += 1
+                    frame_cond.notify_all()
 
-        time.sleep(0.015)  # Cap di ~45 FPS untuk efisiensi CPU
+        # 5. Untuk video demo/upload, jaga kecepatan putar wajar (live webcam 0ms sleep!)
+        if not local_is_webcam and DEMO_MAX_FPS > 0:
+            target_fps = min(DEMO_MAX_FPS, max(24.0, local_demo_fps))
+            min_interval = 1.0 / target_fps
+            elapsed = time.perf_counter() - loop_start
+            if elapsed < min_interval:
+                time.sleep(min_interval - elapsed)
 
 # Mulai worker kamera di background thread
 threading.Thread(target=stream_worker, daemon=True).start()
@@ -194,17 +286,42 @@ def static_proxy(path):
 @app.route('/video_feed')
 def video_feed():
     def generate():
-        global last_frame_bytes
-        while is_running:
-            if last_frame_bytes is not None:
-                yield (b'--frame\r\n'
-                       b'Content-Type: image/jpeg\r\n\r\n' + last_frame_bytes + b'\r\n')
-            time.sleep(0.03)
-    return Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
+        global active_viewers
+        with viewers_lock:
+            active_viewers += 1
+        last_sent_seq = -1
+        try:
+            while is_running:
+                with frame_cond:
+                    frame_cond.wait_for(lambda: frame_seq != last_sent_seq or not is_running, timeout=1.0)
+                    if not is_running:
+                        break
+                    if frame_seq == last_sent_seq or last_frame_bytes is None:
+                        continue
+                    payload = last_frame_bytes
+                    last_sent_seq = frame_seq
+                yield (
+                    b'--frame\r\n'
+                    b'Content-Type: image/jpeg\r\n\r\n' + payload + b'\r\n'
+                )
+        finally:
+            with viewers_lock:
+                active_viewers = max(0, active_viewers - 1)
+
+    return Response(
+        generate(),
+        mimetype='multipart/x-mixed-replace; boundary=frame',
+        headers={
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'Pragma': 'no-cache',
+            'X-Accel-Buffering': 'no',
+        }
+    )
 
 @app.route('/api/telemetry')
 def api_telemetry():
-    global session_duration_seconds
+    global session_duration_seconds, last_telemetry_ping
+    last_telemetry_ping = time.time()
     pipe = get_pipeline()
     persons_data = []
 
@@ -222,7 +339,7 @@ def api_telemetry():
     }
 
     if pipe.persons:
-        sorted_p = sorted(pipe.persons.items(), key=lambda x: x[1].rep_count, reverse=True)
+        sorted_p = sorted(list(pipe.persons.items()), key=lambda x: x[1].rep_count, reverse=True)
         for rank, (tid, ps) in enumerate(sorted_p):
             bad_reps = max(0, ps.rep_count - ps.clean_reps)
             p_dict = {
@@ -251,6 +368,12 @@ def api_telemetry():
     return jsonify({
         "status": "online",
         "fps": round(pipe.fps, 1),
+        "ai_fps": round(pipe.ai_fps, 1),
+        "infer_ms": round(pipe.last_infer_ms, 2),
+        "model": pipe.model_name,
+        "imgsz": pipe.imgsz,
+        "show_skeleton": render_skeleton,
+        "show_hud": render_hud,
         "active_mode": pipe.active_mode,
         "current_source": current_source,
         "uploaded_filename": uploaded_filename,
@@ -289,11 +412,7 @@ def api_upload_video():
 
     # Reset reps untuk video baru
     pipe = get_pipeline()
-    for tid, ps in pipe.persons.items():
-        ps.rep_count = 0
-        ps.clean_reps = 0
-        ps.stage = "UP"
-        ps.depth_pct = 0.0
+    pipe.reset_all_reps()
     last_rep_recorded.clear()
 
     return jsonify({
@@ -310,11 +429,7 @@ def api_session_start():
     session_start_time = time.time()
     
     pipe = get_pipeline()
-    for tid, ps in pipe.persons.items():
-        ps.rep_count = 0
-        ps.clean_reps = 0
-        ps.stage = "UP"
-        ps.depth_pct = 0.0
+    pipe.reset_all_reps()
     last_rep_recorded.clear()
     workout_history.clear()
 
@@ -436,9 +551,10 @@ def api_set_mode():
 
 @app.route('/api/set_source', methods=['POST'])
 def api_set_source():
-    global current_source, uploaded_filename
+    global current_source, uploaded_filename, last_telemetry_ping
     data = request.get_json() or {}
     new_source = data.get('source', 'webcam')
+    last_telemetry_ping = time.time()
     with camera_lock:
         current_source = new_source
         if new_source in ["webcam", "pushup_demo", "squat_demo"]:
@@ -446,15 +562,26 @@ def api_set_source():
         open_capture(current_source)
     return jsonify({"success": True, "current_source": current_source})
 
+@app.route('/api/set_render', methods=['POST'])
+def api_set_render():
+    """Mengatur render skeleton/HUD OpenCV secara dinamis tanpa restart server."""
+    global render_skeleton, render_hud
+    data = request.get_json() or {}
+    if 'show_skeleton' in data:
+        render_skeleton = bool(data['show_skeleton'])
+    if 'show_hud' in data:
+        render_hud = bool(data['show_hud'])
+    return jsonify({
+        "success": True,
+        "show_skeleton": render_skeleton,
+        "show_hud": render_hud
+    })
+
 @app.route('/api/reset_reps', methods=['POST'])
 def api_reset_reps():
     global workout_history, last_rep_recorded
     pipe = get_pipeline()
-    for tid, ps in pipe.persons.items():
-        ps.rep_count = 0
-        ps.clean_reps = 0
-        ps.stage = "UP"
-        ps.depth_pct = 0.0
+    pipe.reset_all_reps()
     last_rep_recorded.clear()
     return jsonify({"success": True, "message": "Reps berhasil di-reset"})
 

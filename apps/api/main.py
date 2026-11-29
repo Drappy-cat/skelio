@@ -25,11 +25,15 @@ ROOT_DIR = os.path.abspath(os.path.join(BASE_DIR, "..", ".."))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from core.biomechanical_pipeline import BiomechanicalPipeline
+from core.biomechanical_pipeline import BiomechanicalPipeline, resolve_pose_model
 
 VALID_MODES = {"PUSH-UP", "SQUAT", "SIT-UP", "AUTO"}
 DEFAULT_IMGSZ = int(os.environ.get("SKELIO_IMGSZ", "256"))
-MODEL_TIER = os.environ.get("SKELIO_MODEL", "medium").strip().lower()
+MODEL_TIER = (
+    os.environ.get("SKELIO_MODEL_TIER")
+    or os.environ.get("SKELIO_MODEL")
+    or "nano"
+).strip().lower()
 
 app = FastAPI(
     title="SKELIO Split-Pipeline API",
@@ -62,25 +66,7 @@ def get_pipeline() -> BiomechanicalPipeline:
     """Menginisialisasi dan mengembalikan instance tunggal BiomechanicalPipeline."""
     global _pipeline
     if _pipeline is None:
-        candidates = (
-            [
-                os.path.join(ROOT_DIR, "models", "best_calisthenics_nano.onnx"),
-                os.path.join(ROOT_DIR, "models", "best_calisthenics_pose.onnx"),
-                os.path.join(ROOT_DIR, "models", "best_calisthenics_pose.pt"),
-                os.path.join(ROOT_DIR, "models", "trained_weights", "yolo11m-pose", "weights", "best.pt"),
-                r"C:\Users\Lenovo\Downloads\Dataset Video\training\runs\pose_models\yolo11m-pose\weights\best.pt",
-                os.path.join(ROOT_DIR, "yolo11n-pose.pt"),
-            ]
-            if MODEL_TIER == "nano"
-            else [
-                os.path.join(ROOT_DIR, "models", "best_calisthenics_pose.onnx"),
-                os.path.join(ROOT_DIR, "models", "best_calisthenics_pose.pt"),
-                os.path.join(ROOT_DIR, "models", "trained_weights", "yolo11m-pose", "weights", "best.pt"),
-                r"C:\Users\Lenovo\Downloads\Dataset Video\training\runs\pose_models\yolo11m-pose\weights\best.pt",
-                os.path.join(ROOT_DIR, "yolo11n-pose.pt"),
-            ]
-        )
-        model_path = next((p for p in candidates if os.path.exists(p)), candidates[-1])
+        model_path = resolve_pose_model(ROOT_DIR, tier=MODEL_TIER, prefer_gpu_pt=False)
         _pipeline = BiomechanicalPipeline(pose_model_path=model_path, imgsz=DEFAULT_IMGSZ)
     return _pipeline
 
@@ -143,10 +129,13 @@ def health() -> Dict[str, Any]:
         return {
             "status": "online",
             "version": "3.1.0",
+            "model": pipe.model_name,
+            "tier": MODEL_TIER,
             "device": str(pipe.device),
             "imgsz": pipe.imgsz,
             "active_mode": pipe.active_mode,
             "fps": round(pipe.fps, 1),
+            "ai_fps": round(pipe.ai_fps, 1),
         }
 
 

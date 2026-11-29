@@ -45,6 +45,7 @@ env.bak/
 venv.bak/
 
 # 4. Machine Learning Checkpoints & Runs
+Ultralytics/
 runs/
 pose_models/
 hasil_training*/
