@@ -1,6 +1,12 @@
 import { createContext, FormEvent, ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import pushupHero from './assets/pushup-hero.png'
 import skelioLogo from './assets/skelio-logo.webp'
+import {
+  CircularAvatar,
+  DEFAULT_USER_PROFILE,
+  ProfilePhotoModal,
+  UserProfileData,
+} from './ProfilePhotoPicker'
 import { TrainingPlanScreen } from './TrainingPlanScreen'
 import {
   DEFAULT_TRAINING_PLANS,
@@ -537,13 +543,13 @@ function AuthScreen({
   )
 }
 
-function AppHeader({ go }: { go: (screen: Screen) => void }) {
+function AppHeader({ go, firstName }: { go: (screen: Screen) => void; firstName: string }) {
   const { t } = useLanguage()
   return (
     <header className="app-header">
       <div>
         <span>{t('Selamat pagi,')}</span>
-        <h1>Rizma</h1>
+        <h1>{firstName}</h1>
       </div>
       <button className="notification" aria-label="Notifikasi" onClick={() => go('notifications')}>
         <Icon name="bell" />
@@ -556,19 +562,22 @@ function AppHeader({ go }: { go: (screen: Screen) => void }) {
 function Home({
   go,
   activePlan,
+  userName,
   onStartExercise,
   onApplyRecommendation,
 }: {
   go: (screen: Screen) => void
   activePlan: TrainingPlan
+  userName: string
   onStartExercise: (ex: ExerciseKind) => void
   onApplyRecommendation: (ex: ExerciseKind) => void
 }) {
   const { t, language } = useLanguage()
   const targetReps = getPlanTotalReps(activePlan)
+  const firstName = userName.trim().split(/\s+/)[0] || 'Rizma'
   return (
     <AppLayout current="home" go={go}>
-      <AppHeader go={go} />
+      <AppHeader go={go} firstName={firstName} />
       <section className="streak-card">
         <div className="streak-copy">
           <span>{t('WEEKLY STREAK')}</span>
@@ -1534,8 +1543,18 @@ function Analytics({
   )
 }
 
-function Profile({ go }: { go: (screen: Screen) => void }) {
-  const { t } = useLanguage()
+function Profile({
+  go,
+  profile,
+  onUpdateProfile,
+}: {
+  go: (screen: Screen) => void
+  profile: UserProfileData
+  onUpdateProfile: (next: UserProfileData) => void
+}) {
+  const { t, language } = useLanguage()
+  const [photoModalOpen, setPhotoModalOpen] = useState(false)
+  const [photoSaved, setPhotoSaved] = useState(false)
   return (
     <AppLayout current="profile" go={go}>
       <div className="page-mobile-head profile-head">
@@ -1543,11 +1562,47 @@ function Profile({ go }: { go: (screen: Screen) => void }) {
         <h1>{t('Profil')}</h1>
       </div>
       <section className="profile-card">
-        <div className="profile-avatar">RI</div>
-        <h2>Rizma Indra Pramudya</h2>
-        <p>rizma@unesa.ac.id</p>
+        <CircularAvatar
+          name={profile.name}
+          avatarUrl={profile.avatarUrl}
+          variant="profile"
+          onEditClick={() => {
+            setPhotoSaved(false)
+            setPhotoModalOpen(true)
+          }}
+          ariaLabel={language === 'en' ? 'Change profile photo' : 'Ganti foto profil'}
+        />
+        <button
+          type="button"
+          className="profile-photo-link"
+          onClick={() => {
+            setPhotoSaved(false)
+            setPhotoModalOpen(true)
+          }}
+        >
+          {t('Ubah foto')}
+        </button>
+        <h2>{profile.name}</h2>
+        <p>{profile.email}</p>
         <span>{t('MEMBER SEJAK 2026')}</span>
+        {photoSaved && (
+          <p className="saved-message profile-photo-saved">
+            {language === 'en' ? 'Profile photo saved successfully.' : 'Foto profil berhasil disimpan.'}
+          </p>
+        )}
       </section>
+      <ProfilePhotoModal
+        open={photoModalOpen}
+        name={profile.name}
+        currentAvatarUrl={profile.avatarUrl}
+        lang={language}
+        onClose={() => setPhotoModalOpen(false)}
+        onSave={(nextAvatarUrl) => {
+          onUpdateProfile({ ...profile, avatarUrl: nextAvatarUrl })
+          setPhotoModalOpen(false)
+          setPhotoSaved(true)
+        }}
+      />
       <section className="profile-stats">
         <div><b>32</b><span>{t('Total sesi')}</span></div>
         <div><b>486</b><span>{t('Total reps')}</span></div>
@@ -1713,26 +1768,121 @@ function SessionDetail({
   )
 }
 
-function EditProfile({ go }: { go: (screen: Screen) => void }) {
+function EditProfile({
+  go,
+  profile,
+  onUpdateProfile,
+}: {
+  go: (screen: Screen) => void
+  profile: UserProfileData
+  onUpdateProfile: (next: UserProfileData) => void
+}) {
   const [saved, setSaved] = useState(false)
-  const [photoName, setPhotoName] = useState('')
-  const { t } = useLanguage()
+  const [name, setName] = useState(profile.name)
+  const [email, setEmail] = useState(profile.email)
+  const [studyProgram, setStudyProgram] = useState(profile.studyProgram)
+  const [draftAvatarUrl, setDraftAvatarUrl] = useState<string | undefined>(profile.avatarUrl)
+  const [photoModalOpen, setPhotoModalOpen] = useState(false)
+  const { t, language } = useLanguage()
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    onUpdateProfile({
+      name: name.trim() || profile.name,
+      email: email.trim() || profile.email,
+      studyProgram: studyProgram.trim() || profile.studyProgram,
+      avatarUrl: draftAvatarUrl,
+    })
+    setSaved(true)
+  }
+
   return (
     <DetailLayout title="Edit profil" eyebrow="INFORMASI PRIBADI" back={() => go('profile')}>
       <div className="edit-avatar">
-        <div>RI</div>
-        <label>
-          {photoName || t('Ubah foto')}
-          <input type="file" accept="image/*" onChange={(event) => setPhotoName(event.target.files?.[0]?.name || '')} />
-        </label>
+        <CircularAvatar
+          name={name}
+          avatarUrl={draftAvatarUrl}
+          variant="edit"
+          onEditClick={() => {
+            setSaved(false)
+            setPhotoModalOpen(true)
+          }}
+          ariaLabel={language === 'en' ? 'Change profile photo' : 'Ganti foto profil'}
+        />
+        <button
+          type="button"
+          className="edit-avatar-btn"
+          onClick={() => {
+            setSaved(false)
+            setPhotoModalOpen(true)
+          }}
+        >
+          {t('Ubah foto')} · {language === 'en' ? 'Camera / Laptop' : 'Kamera / Laptop'}
+        </button>
       </div>
-      <form className="mobile-form compact-form" onSubmit={(event) => { event.preventDefault(); setSaved(true) }}>
-        <label><span>{t('Nama lengkap')}</span><div className="input-wrap"><Icon name="user" size={19} /><input required defaultValue="Rizma Indra Pramudya" /></div></label>
-        <label><span>Email</span><div className="input-wrap"><Icon name="mail" size={19} /><input required type="email" defaultValue="rizma@unesa.ac.id" /></div></label>
-        <label><span>{t('Program studi')}</span><div className="input-wrap text-input"><input defaultValue="S1 Teknik Informatika" /></div></label>
+      <form className="mobile-form compact-form" onSubmit={handleSubmit}>
+        <label>
+          <span>{t('Nama lengkap')}</span>
+          <div className="input-wrap">
+            <Icon name="user" size={19} />
+            <input
+              required
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value)
+                setSaved(false)
+              }}
+            />
+          </div>
+        </label>
+        <label>
+          <span>Email</span>
+          <div className="input-wrap">
+            <Icon name="mail" size={19} />
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value)
+                setSaved(false)
+              }}
+            />
+          </div>
+        </label>
+        <label>
+          <span>{t('Program studi')}</span>
+          <div className="input-wrap text-input">
+            <input
+              value={studyProgram}
+              onChange={(e) => {
+                setStudyProgram(e.target.value)
+                setSaved(false)
+              }}
+            />
+          </div>
+        </label>
         {saved && <p className="saved-message">{t('Perubahan profil berhasil disimpan.')}</p>}
         <button className="main-button" type="submit">{t('Simpan perubahan')}</button>
       </form>
+      <ProfilePhotoModal
+        open={photoModalOpen}
+        name={name}
+        currentAvatarUrl={draftAvatarUrl}
+        lang={language}
+        onClose={() => setPhotoModalOpen(false)}
+        onSave={(nextAvatarUrl) => {
+          setDraftAvatarUrl(nextAvatarUrl)
+          onUpdateProfile({
+            name: name.trim() || profile.name,
+            email: email.trim() || profile.email,
+            studyProgram: studyProgram.trim() || profile.studyProgram,
+            avatarUrl: nextAvatarUrl,
+          })
+          setPhotoModalOpen(false)
+          setSaved(true)
+        }}
+      />
     </DetailLayout>
   )
 }
@@ -1924,6 +2074,27 @@ export default function App() {
   })
   const activePlan = plans.find((p) => p.id === activePlanId) || plans[0]
   const [selectedExercise, setSelectedExercise] = useState<ExerciseKind>(activePlan.exercise)
+  const [userProfile, setUserProfile] = useState<UserProfileData>(() => {
+    try {
+      const saved = localStorage.getItem('skelio_user_profile')
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (parsed && typeof parsed.name === 'string') return { ...DEFAULT_USER_PROFILE, ...parsed }
+      }
+    } catch {
+      // Fallback
+    }
+    return DEFAULT_USER_PROFILE
+  })
+
+  const updateUserProfile = (next: UserProfileData) => {
+    setUserProfile(next)
+    try {
+      localStorage.setItem('skelio_user_profile', JSON.stringify(next))
+    } catch (e) {
+      console.warn('Gagal menyimpan profil:', e)
+    }
+  }
 
   const persistPlans = (nextPlans: TrainingPlan[], nextActiveId?: string) => {
     setPlans(nextPlans)
@@ -2076,6 +2247,7 @@ export default function App() {
             <Home
               go={go}
               activePlan={activePlan}
+              userName={userProfile.name}
               onStartExercise={startExercise}
               onApplyRecommendation={handleApplyQuickRecommendation}
             />
@@ -2103,9 +2275,13 @@ export default function App() {
           {screen === 'history' && <History go={go} openSession={openSession} sessionList={sessions} />}
           {screen === 'analytics' && <Analytics go={go} sessionList={sessions} />}
           {screen === 'sessionDetail' && <SessionDetail go={go} session={selectedSession} />}
-          {screen === 'profile' && <Profile go={go} />}
+          {screen === 'profile' && (
+            <Profile go={go} profile={userProfile} onUpdateProfile={updateUserProfile} />
+          )}
           {screen === 'notifications' && <Notifications go={go} openSession={openSession} firstSession={sessions[0]} />}
-          {screen === 'editProfile' && <EditProfile go={go} />}
+          {screen === 'editProfile' && (
+            <EditProfile go={go} profile={userProfile} onUpdateProfile={updateUserProfile} />
+          )}
           {screen === 'settings' && <Settings go={go} backTo={previousScreen === 'analyze' ? 'analyze' : 'profile'} />}
           {screen === 'help' && <Help go={go} />}
           {screen === 'about' && <About go={go} />}
