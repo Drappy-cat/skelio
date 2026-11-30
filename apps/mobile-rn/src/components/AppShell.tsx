@@ -9,6 +9,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { useApp, type ScreenName } from '../state/AppContext';
 import { palette, touch, typeScale } from '../theme/tokens';
 import { AppIcon, type IconName } from './AppIcon';
@@ -129,9 +130,18 @@ export const DetailShell: React.FC<DetailShellProps> = ({
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
   const topInset = !isLandscape && Platform.OS === 'android' ? StatusBar.currentHeight ?? 0 : 0;
+  const keyboardHeight = useKeyboardHeight();
 
   return (
-    <View style={[styles.root, { backgroundColor: palette.paper, paddingTop: topInset }]}>
+    <View
+      style={[
+        styles.root,
+        {
+          backgroundColor: palette.paper,
+          paddingTop: topInset,
+          paddingBottom: keyboardHeight,
+        },
+      ]}>
       <StatusBar barStyle="dark-content" />
       <View style={styles.detailHeader}>
         <Pressable
@@ -159,6 +169,7 @@ export const DetailShell: React.FC<DetailShellProps> = ({
           isLandscape && styles.scrollContentWide,
         ]}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
         showsVerticalScrollIndicator={false}>
         {children}
       </ScrollView>

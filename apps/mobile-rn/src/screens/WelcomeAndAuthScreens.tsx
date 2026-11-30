@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Image,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -16,6 +15,7 @@ import heroImg from '../assets/pushup_hero.jpg';
 import logoImg from '../assets/skelio_logo.png';
 import { AppIcon } from '../components/AppIcon';
 import { DetailShell } from '../components/AppShell';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { useApp } from '../state/AppContext';
 import { palette, radius, touch, typeScale } from '../theme/tokens';
 
@@ -96,6 +96,15 @@ export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) =
   const { go, profile, signIn, t } = useApp();
   const isLogin = mode === 'login';
   const topInset = Platform.OS === 'android' ? StatusBar.currentHeight ?? 0 : 0;
+  const keyboardHeight = useKeyboardHeight();
+  const isKeyboardOpen = keyboardHeight > 0;
+
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const emailInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const passwordInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const formTopYRef = useRef(0);
+  const fieldYMapRef = useRef<Record<string, number>>({});
+  const focusedFieldRef = useRef<string | null>(null);
 
   const [fullName, setFullName] = useState(
     profile.name !== 'Atlet SKELIO' ? profile.name : '',
@@ -107,6 +116,35 @@ export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) =
   const [agreedTerms, setAgreedTerms] = useState(false);
   const [termsVisible, setTermsVisible] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const scrollToField = useCallback((fieldKey: string) => {
+    const fieldY = fieldYMapRef.current[fieldKey];
+    if (fieldY === undefined) {
+      return;
+    }
+    const targetY = Math.max(0, formTopYRef.current + fieldY - 16);
+    scrollRef.current?.scrollTo({ y: targetY, animated: true });
+  }, []);
+
+  const handleFieldFocus = useCallback(
+    (fieldKey: string) => {
+      focusedFieldRef.current = fieldKey;
+      setTimeout(() => {
+        scrollToField(fieldKey);
+      }, 80);
+    },
+    [scrollToField],
+  );
+
+  useEffect(() => {
+    if (keyboardHeight > 0 && focusedFieldRef.current) {
+      const key = focusedFieldRef.current;
+      const timer = setTimeout(() => {
+        scrollToField(key);
+      }, 90);
+      return () => clearTimeout(timer);
+    }
+  }, [keyboardHeight, scrollToField]);
 
   const handleSubmit = async () => {
     setErrorMsg('');
@@ -127,13 +165,21 @@ export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) =
   };
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.authRoot, { paddingTop: topInset }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View
+      style={[
+        styles.authRoot,
+        { paddingTop: topInset, paddingBottom: keyboardHeight },
+      ]}>
       <StatusBar barStyle="dark-content" />
       <ScrollView
-        contentContainerStyle={styles.authScroll}
+        ref={scrollRef}
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.authScroll,
+          isKeyboardOpen && styles.authScrollCompact,
+        ]}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
         showsVerticalScrollIndicator={false}>
         <Pressable
           accessibilityRole="button"
@@ -146,29 +192,44 @@ export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) =
           <AppIcon name="back" size={20} color={palette.ink} />
         </Pressable>
 
-        <View style={styles.authHeading}>
-          <Image source={logoImg} style={styles.authLogo} />
-          <View style={styles.authBannerWrap}>
-            <Image source={heroImg} style={styles.authBannerImg} resizeMode="cover" />
-          </View>
+        <View style={[styles.authHeading, isKeyboardOpen && styles.authHeadingCompact]}>
+          <Image
+            source={logoImg}
+            style={[styles.authLogo, isKeyboardOpen && styles.authLogoCompact]}
+          />
+          {!isKeyboardOpen && (
+            <View style={styles.authBannerWrap}>
+              <Image source={heroImg} style={styles.authBannerImg} resizeMode="cover" />
+            </View>
+          )}
           <Text style={styles.eyebrow}>
             {t(isLogin ? 'MASUK AKUN' : 'REGISTRASI PENGGUNA')}
           </Text>
-          <Text style={styles.authTitle}>
+          <Text style={[styles.authTitle, isKeyboardOpen && styles.authTitleCompact]}>
             {t(isLogin ? 'Masuk ke akunmu' : 'Buat akun baru')}
           </Text>
-          <Text style={styles.authSubtitle}>
-            {t(
-              isLogin
-                ? 'Lanjutkan latihan dan pantau riwayat evaluasi posturmu.'
-                : 'Simpan profil latihanmu secara lokal di perangkat ini.',
-            )}
-          </Text>
+          {!isKeyboardOpen && (
+            <Text style={styles.authSubtitle}>
+              {t(
+                isLogin
+                  ? 'Lanjutkan latihan dan pantau riwayat evaluasi posturmu.'
+                  : 'Simpan profil latihanmu secara lokal di perangkat ini.',
+              )}
+            </Text>
+          )}
         </View>
 
-        <View style={styles.formWrap}>
+        <View
+          style={[styles.formWrap, isKeyboardOpen && styles.formWrapCompact]}
+          onLayout={event => {
+            formTopYRef.current = event.nativeEvent.layout.y;
+          }}>
           {!isLogin && (
-            <View style={styles.fieldGroup}>
+            <View
+              style={styles.fieldGroup}
+              onLayout={event => {
+                fieldYMapRef.current.fullName = event.nativeEvent.layout.y;
+              }}>
               <Text style={styles.fieldLabel}>{t('Nama lengkap')}</Text>
               <View style={styles.inputRow}>
                 <View style={styles.inputIcon}>
@@ -177,46 +238,67 @@ export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) =
                 <TextInput
                   value={fullName}
                   onChangeText={setFullName}
+                  onFocus={() => handleFieldFocus('fullName')}
                   placeholder={t('Masukkan nama lengkap')}
                   placeholderTextColor={palette.muted}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => emailInputRef.current?.focus()}
                   style={styles.textInput}
                 />
               </View>
             </View>
           )}
 
-          <View style={styles.fieldGroup}>
+          <View
+            style={styles.fieldGroup}
+            onLayout={event => {
+              fieldYMapRef.current.email = event.nativeEvent.layout.y;
+            }}>
             <Text style={styles.fieldLabel}>{t('Email')}</Text>
             <View style={styles.inputRow}>
               <View style={styles.inputIcon}>
                 <AppIcon name="mail" size={19} color={palette.muted} />
               </View>
               <TextInput
+                ref={emailInputRef}
                 value={email}
                 onChangeText={setEmail}
+                onFocus={() => handleFieldFocus('email')}
                 placeholder="nama@unesa.ac.id"
                 placeholderTextColor={palette.muted}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoCorrect={false}
+                returnKeyType="next"
+                submitBehavior="submit"
+                onSubmitEditing={() => passwordInputRef.current?.focus()}
                 style={styles.textInput}
               />
             </View>
           </View>
 
-          <View style={styles.fieldGroup}>
+          <View
+            style={styles.fieldGroup}
+            onLayout={event => {
+              fieldYMapRef.current.password = event.nativeEvent.layout.y;
+            }}>
             <Text style={styles.fieldLabel}>{t('Kata sandi')}</Text>
             <View style={styles.inputRow}>
               <View style={styles.inputIcon}>
                 <AppIcon name="lock" size={19} color={palette.muted} />
               </View>
               <TextInput
+                ref={passwordInputRef}
                 value={password}
                 onChangeText={setPassword}
+                onFocus={() => handleFieldFocus('password')}
                 placeholder={t('Minimal 8 karakter')}
                 placeholderTextColor={palette.muted}
                 secureTextEntry={!showPassword}
                 autoCapitalize="none"
+                returnKeyType="done"
+                onSubmitEditing={handleSubmit}
                 style={styles.textInput}
               />
               <Pressable
@@ -340,7 +422,7 @@ export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) =
           </View>
         </View>
       </Modal>
-    </KeyboardAvoidingView>
+    </View>
   );
 };
 
@@ -534,6 +616,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: palette.surface,
   },
+  flex: {
+    flex: 1,
+  },
   authScroll: {
     paddingHorizontal: 24,
     paddingTop: 16,
@@ -541,6 +626,10 @@ const styles = StyleSheet.create({
     maxWidth: 540,
     width: '100%',
     alignSelf: 'center',
+  },
+  authScrollCompact: {
+    paddingTop: 10,
+    paddingBottom: 28,
   },
   roundBack: {
     width: touch.minTarget,
@@ -554,11 +643,20 @@ const styles = StyleSheet.create({
   authHeading: {
     marginTop: 20,
   },
+  authHeadingCompact: {
+    marginTop: 10,
+  },
   authLogo: {
     width: 60,
     height: 60,
     borderRadius: 30,
     marginBottom: 16,
+  },
+  authLogoCompact: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    marginBottom: 8,
   },
   authBannerWrap: {
     height: 104,
@@ -585,6 +683,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: -0.6,
   },
+  authTitleCompact: {
+    marginTop: 2,
+    fontSize: 24,
+  },
   authSubtitle: {
     marginTop: 6,
     color: palette.muted,
@@ -593,6 +695,9 @@ const styles = StyleSheet.create({
   },
   formWrap: {
     marginTop: 22,
+  },
+  formWrapCompact: {
+    marginTop: 12,
   },
   fieldGroup: {
     marginBottom: 16,
