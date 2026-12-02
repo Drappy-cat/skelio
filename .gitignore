@@ -59,6 +59,7 @@ yolo11x-pose/
 /best_calisthenics_pose.pt
 *.engine
 *.onnx
+!models/*.onnx
 epoch*.pt
 output_demo/
 *.log
