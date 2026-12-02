@@ -45,6 +45,7 @@ env.bak/
 venv.bak/
 
 # 4. Machine Learning Checkpoints & Runs
+Ultralytics/
 runs/
 pose_models/
 hasil_training*/
@@ -90,3 +91,12 @@ apps/mobile-rn/android/app/.cxx/
 apps/mobile-rn/android/local.properties
 *.apk
 *.aab
+
+# 8. Release Signing (LOCAL ONLY, never commit)
+.keystore-backup/
+*.jks
+keystore.properties
+
+# 9. Local-Only Agent Skills
+.agent/skills/rust-anything/
+.agents/skills/rust-anything/

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SKELIO lan: cleartext diizinkan ke semua host. Hanya untuk debug dan build demo Wi-Fi
+     (-PskelioAllowLan=true). Jangan dibagikan sebagai rilis publik. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
