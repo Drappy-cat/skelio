@@ -60,6 +60,13 @@ react {
 def enableProguardInReleaseBuilds = true
 def enableSeparateBuildPerCPUArchitecture = true
 
+// Release signing: dibaca dari ~/.gradle/gradle.properties (lokal, tidak di-commit).
+def hasReleaseKeystore = ['SKELIO_STORE_FILE', 'SKELIO_STORE_PASSWORD', 'SKELIO_KEY_ALIAS', 'SKELIO_KEY_PASSWORD']
+    .every { project.hasProperty(it) && project.property(it)?.toString()?.trim() } &&
+    file(project.property('SKELIO_STORE_FILE')).exists()
+// Build demo di Wi-Fi: ./gradlew assembleRelease -PskelioAllowLan=true
+def allowLanCleartext = project.hasProperty('skelioAllowLan') && project.property('skelioAllowLan').toString() == 'true'
+
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
  *
@@ -88,8 +95,8 @@ android {
         applicationId "id.ac.unesa.skelio"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "4.1.0"
         externalNativeBuild {
             cmake {
                 arguments "-DCMAKE_OBJECT_PATH_MAX=180"
@@ -103,6 +110,16 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(project.property('SKELIO_STORE_FILE'))
+                storePassword project.property('SKELIO_STORE_PASSWORD')
+                keyAlias project.property('SKELIO_KEY_ALIAS')
+                keyPassword project.property('SKELIO_KEY_PASSWORD')
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
     }
     splits {
         abi {
@@ -115,11 +132,22 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            // Debug selalu boleh cleartext (ws://) untuk pengembangan lokal.
+            manifestPlaceholders = [skelioNsc: "@xml/network_security_config_lan"]
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            } else {
+                logger.warn("SKELIO WARNING: SKELIO_STORE_FILE belum diset, APK rilis ditandatangani dengan kunci DEBUG.")
+                signingConfig signingConfigs.debug
+            }
+            // Default aman: cleartext hanya ke localhost. Demo LAN: -PskelioAllowLan=true
+            manifestPlaceholders = [
+                skelioNsc: allowLanCleartext
+                    ? "@xml/network_security_config_lan"
+                    : "@xml/network_security_config_strict"
+            ]
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }

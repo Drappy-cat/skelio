@@ -1,11 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -18,7 +16,9 @@ import {
 } from 'react-native-vision-camera';
 import { AppIcon } from '../components/AppIcon';
 import { AppShell } from '../components/AppShell';
+import { ServerConfigModal } from '../components/ServerConfigModal';
 import { SkeletonOverlay } from '../components/SkeletonOverlay';
+import { authHeaders, wsToHttpBase } from '../engine/serverUrl';
 import { systemBridge } from '../engine/systemBridge';
 import { usePoseWebSocket } from '../hooks/usePoseWebSocket';
 import {
@@ -36,18 +36,6 @@ const JPEG_QUALITY = 50;
 
 const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => setTimeout(() => resolve(), ms));
-
-function wsToHttpBase(wsUrl: string): string {
-  try {
-    return wsUrl
-      .trim()
-      .replace(/^wss:/i, 'https:')
-      .replace(/^ws:/i, 'http:')
-      .replace(/\/ws\/pose.*$/i, '');
-  } catch {
-    return '';
-  }
-}
 
 function formatClock(sec: number): string {
   const m = Math.floor(sec / 60)
@@ -78,7 +66,6 @@ export const AnalyzeScreen: React.FC = () => {
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [panelVisible, setPanelVisible] = useState(true);
   const [serverModalVisible, setServerModalVisible] = useState(false);
-  const [draftWsUrl, setDraftWsUrl] = useState(settings.wsUrl);
   const [previewReady, setPreviewReady] = useState(false);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
 
@@ -101,7 +88,7 @@ export const AnalyzeScreen: React.FC = () => {
     queueOrSendFrame,
     setMode,
     resetReps,
-  } = usePoseWebSocket(settings.wsUrl);
+  } = usePoseWebSocket(settings.wsUrl, settings.apiToken);
 
   useEffect(() => {
     if (!hasPermission) {
@@ -243,12 +230,13 @@ export const AnalyzeScreen: React.FC = () => {
 
   const handleToggleSession = async () => {
     const httpBase = wsToHttpBase(settings.wsUrl);
+    const headers = authHeaders(settings.apiToken);
     if (!sessionRunning) {
       handleReset();
       setElapsedSec(0);
       setSessionRunning(true);
       if (httpBase) {
-        fetch(`${httpBase}/api/session_start`, { method: 'POST' }).catch(() => {});
+        fetch(`${httpBase}/api/session_start`, { method: 'POST', headers }).catch(() => {});
       }
       if (settings.voiceFeedback) {
         systemBridge.speak(
@@ -269,8 +257,8 @@ export const AnalyzeScreen: React.FC = () => {
 
     if (httpBase) {
       try {
-        await fetch(`${httpBase}/api/session_stop`, { method: 'POST' });
-        const res = await fetch(`${httpBase}/api/session_summary`);
+        await fetch(`${httpBase}/api/session_stop`, { method: 'POST', headers });
+        const res = await fetch(`${httpBase}/api/session_summary`, { headers });
         if (res.ok) {
           const data = await res.json();
           if (typeof data.total_reps === 'number' && data.total_reps > finalReps) {
@@ -463,6 +451,8 @@ export const AnalyzeScreen: React.FC = () => {
             <Text style={styles.disconnectTitle}>
               {status === 'connecting'
                 ? `${t('MENGHUBUNGKAN')}...`
+                : status === 'unauthorized'
+                ? t('PIN/token server ditolak')
                 : t('Belum terhubung ke Server Pose')}
             </Text>
             <Text numberOfLines={2} style={styles.disconnectSub}>
@@ -471,10 +461,7 @@ export const AnalyzeScreen: React.FC = () => {
           </View>
           <Pressable
             accessibilityRole="button"
-            onPress={() => {
-              setDraftWsUrl(settings.wsUrl);
-              setServerModalVisible(true);
-            }}
+            onPress={() => setServerModalVisible(true)}
             style={styles.disconnectBtn}>
             <Text style={styles.disconnectBtnText}>{t('Atur Server IP')}</Text>
           </Pressable>
@@ -516,10 +503,7 @@ export const AnalyzeScreen: React.FC = () => {
 
         <Pressable
           accessibilityRole="button"
-          onPress={() => {
-            setDraftWsUrl(settings.wsUrl);
-            setServerModalVisible(true);
-          }}
+          onPress={() => setServerModalVisible(true)}
           style={styles.toolBtn}>
           <AppIcon name="server" size={16} color={palette.camText} />
           <Text style={styles.toolBtnText}>{t('Server IP')}</Text>
@@ -646,7 +630,13 @@ export const AnalyzeScreen: React.FC = () => {
             <Text style={styles.perfBadgeText}>
               {status === 'connected'
                 ? `${rttMs}ms (AI ${inferMs}ms) · ${fps.toFixed(1)} FPS`
-                : t(status === 'connecting' ? 'MENGHUBUNGKAN' : 'TERPUTUS')}
+                : t(
+                    status === 'connecting'
+                      ? 'MENGHUBUNGKAN'
+                      : status === 'unauthorized'
+                      ? 'TOKEN DITOLAK'
+                      : 'TERPUTUS',
+                  )}
             </Text>
           </View>
         </View>
@@ -670,52 +660,12 @@ export const AnalyzeScreen: React.FC = () => {
         {(!isLandscape || panelVisible) && renderControlPanel()}
       </View>
 
-      {/* Modal Pengaturan Server WebSocket */}
-      <Modal
+      {/* Modal Pengaturan Server WebSocket (preset, validasi, tes koneksi, token) */}
+      <ServerConfigModal
         visible={serverModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setServerModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t('Alamat Server WebSocket')}</Text>
-            <Text style={styles.modalDesc}>
-              {t(
-                'Pastikan ponsel dan laptop berada di jaringan Wi-Fi yang sama (atau gunakan kabel USB dengan adb reverse ke 127.0.0.1).',
-              )}
-            </Text>
-            <TextInput
-              value={draftWsUrl}
-              onChangeText={setDraftWsUrl}
-              placeholder="ws://192.168.1.31:8000/ws/pose"
-              placeholderTextColor={palette.camMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.modalInput}
-            />
-            <View style={styles.modalActions}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setServerModalVisible(false)}
-                style={styles.modalCancelBtn}>
-                <Text style={styles.modalCancelText}>{t('Batal')}</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={async () => {
-                  const clean = draftWsUrl.trim();
-                  if (clean) {
-                    await updateSettings({ wsUrl: clean });
-                  }
-                  setServerModalVisible(false);
-                }}
-                style={styles.modalSaveBtn}>
-                <Text style={styles.modalSaveText}>{t('Simpan & Hubungkan')}</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
+        onClose={() => setServerModalVisible(false)}
+        dark
+      />
     </AppShell>
   );
 };

@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { systemBridge } from '../engine/systemBridge';
+import { DEFAULT_WS_URL, LEGACY_WS_URLS } from '../engine/serverUrl';
 import type { ExerciseMode } from '../engine/types';
 import { translate, type Language } from '../i18n/strings';
 
@@ -41,6 +42,7 @@ export interface AppSettings {
   vibration: boolean;
   language: Language;
   wsUrl: string;
+  apiToken: string;
 }
 
 export interface SessionRecord {
@@ -91,7 +93,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   voiceFeedback: true,
   vibration: true,
   language: 'id',
-  wsUrl: 'ws://192.168.1.31:8000/ws/pose',
+  wsUrl: DEFAULT_WS_URL,
+  apiToken: '',
 };
 
 export function labelToBackendMode(label: ExerciseLabel): ExerciseMode {
@@ -260,6 +263,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         if (rawSett) {
           const parsedSett = JSON.parse(rawSett) as Partial<AppSettings>;
+          // Migrasi: IP default lama yang pernah tertanam diganti default baru.
+          if (parsedSett.wsUrl && LEGACY_WS_URLS.includes(parsedSett.wsUrl.trim())) {
+            parsedSett.wsUrl = DEFAULT_WS_URL;
+          }
           setSettings(prev => ({ ...prev, ...parsedSett }));
         }
       } catch {

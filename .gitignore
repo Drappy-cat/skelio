@@ -92,6 +92,11 @@ apps/mobile-rn/android/local.properties
 *.apk
 *.aab
 
-# 8. Local-Only Agent Skills
+# 8. Release Signing (LOCAL ONLY, never commit)
+.keystore-backup/
+*.jks
+keystore.properties
+
+# 9. Local-Only Agent Skills
 .agent/skills/rust-anything/
 .agents/skills/rust-anything/

@@ -219,6 +219,8 @@ const enDict: Record<string, string> = {
   'ANGGOTA KELOMPOK 11': 'GROUP 11 MEMBERS',
   'Dosen pembimbing': 'Academic advisor',
   'Tutup': 'Close',
+  'PIN/token server ditolak': 'Server PIN/token rejected',
+  'TOKEN DITOLAK': 'TOKEN REJECTED',
 };
 
 export function translate(language: Language, key: string): string {

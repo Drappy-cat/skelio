@@ -9,6 +9,8 @@ import asyncio
 import base64
 import json
 import os
+import secrets
+import socket
 import sys
 import threading
 import time
@@ -16,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -29,25 +31,78 @@ from core.biomechanical_pipeline import BiomechanicalPipeline, resolve_pose_mode
 
 VALID_MODES = {"PUSH-UP", "SQUAT", "SIT-UP", "AUTO"}
 DEFAULT_IMGSZ = int(os.environ.get("SKELIO_IMGSZ", "256"))
+MAX_FRAME_BYTES = int(os.environ.get("SKELIO_MAX_FRAME_BYTES", str(512 * 1024)))
+WS_CLOSE_UNAUTHORIZED = 4401
 MODEL_TIER = (
     os.environ.get("SKELIO_MODEL_TIER")
     or os.environ.get("SKELIO_MODEL")
     or "nano"
 ).strip().lower()
 
+_raw_cors = os.environ.get("SKELIO_CORS_ORIGINS", "*").strip()
+CORS_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()] or ["*"]
+
 app = FastAPI(
     title="SKELIO Split-Pipeline API",
-    version="3.1.0",
+    version="4.1.0",
     description="Low-latency pose telemetry WebSocket backend for SKELIO Native Android",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _configured_token() -> str:
+    return os.environ.get("SKELIO_API_TOKEN", "").strip()
+
+
+def _extract_bearer(authorization: Optional[str]) -> str:
+    if not authorization:
+        return ""
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1].strip()
+    return authorization.strip()
+
+
+def _is_authorized(provided_token: Optional[str]) -> bool:
+    expected = _configured_token()
+    if not expected:
+        return True
+    if not provided_token:
+        return False
+    return secrets.compare_digest(provided_token.strip(), expected)
+
+
+def require_token(authorization: Optional[str] = Header(default=None)) -> None:
+    if not _is_authorized(_extract_bearer(authorization)):
+        raise HTTPException(status_code=401, detail="PIN/token server diperlukan atau salah")
+
+
+def _discover_lan_ipv4s() -> List[str]:
+    ips: List[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        primary_ip = s.getsockname()[0]
+        s.close()
+        if primary_ip and not primary_ip.startswith("127.") and primary_ip not in ips:
+            ips.insert(0, primary_ip)
+    except Exception:
+        pass
+    return ips
 
 _pipeline_lock = threading.Lock()
 _pipeline: Optional[BiomechanicalPipeline] = None
@@ -121,14 +176,33 @@ def warmup_pipeline() -> None:
         dummy = np.zeros((DEFAULT_IMGSZ, DEFAULT_IMGSZ, 3), dtype=np.uint8)
         pipe.process_frame_telemetry(dummy)
 
+    port = os.environ.get("SKELIO_API_PORT", "8000")
+    print("\n=== SKELIO Pose API Siap ===")
+    print(f"  USB (adb reverse): ws://127.0.0.1:{port}/ws/pose")
+    for ip in _discover_lan_ipv4s():
+        print(f"  Wi-Fi LAN        : ws://{ip}:{port}/ws/pose")
+    if _configured_token():
+        print("  Autentikasi      : AKTIF (SKELIO_API_TOKEN diset)")
+    else:
+        print("  PERINGATAN       : SKELIO_API_TOKEN belum diset (tanpa PIN/token; aman hanya di LAN tepercaya)")
+    print("============================\n")
+
 
 @app.get("/api/health")
-def health() -> Dict[str, Any]:
+def health(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    auth_required = bool(_configured_token())
+    authorized = _is_authorized(_extract_bearer(authorization))
+    base: Dict[str, Any] = {
+        "status": "online",
+        "version": "4.1.0",
+        "auth_required": auth_required,
+        "authorized": authorized,
+    }
+    if not authorized:
+        return base
     with _pipeline_lock:
         pipe = get_pipeline()
-        return {
-            "status": "online",
-            "version": "3.1.0",
+        base.update({
             "model": pipe.model_name,
             "tier": MODEL_TIER,
             "device": str(pipe.device),
@@ -136,10 +210,11 @@ def health() -> Dict[str, Any]:
             "active_mode": pipe.active_mode,
             "fps": round(pipe.fps, 1),
             "ai_fps": round(pipe.ai_fps, 1),
-        }
+        })
+        return base
 
 
-@app.post("/api/set_mode")
+@app.post("/api/set_mode", dependencies=[Depends(require_token)])
 def set_mode(req: ModeRequest) -> Dict[str, Any]:
     mode = req.mode.strip().upper()
     if mode not in VALID_MODES:
@@ -150,7 +225,7 @@ def set_mode(req: ModeRequest) -> Dict[str, Any]:
     return {"success": True, "active_mode": mode}
 
 
-@app.post("/api/reset_reps")
+@app.post("/api/reset_reps", dependencies=[Depends(require_token)])
 def reset_reps() -> Dict[str, Any]:
     with _pipeline_lock:
         pipe = get_pipeline()
@@ -160,7 +235,7 @@ def reset_reps() -> Dict[str, Any]:
     return {"success": True, "message": "Repetisi berhasil di-reset"}
 
 
-@app.post("/api/session_start")
+@app.post("/api/session_start", dependencies=[Depends(require_token)])
 def session_start() -> Dict[str, Any]:
     global _session_active, _session_start_time
     with _pipeline_lock:
@@ -173,7 +248,7 @@ def session_start() -> Dict[str, Any]:
     return {"success": True}
 
 
-@app.post("/api/session_stop")
+@app.post("/api/session_stop", dependencies=[Depends(require_token)])
 def session_stop() -> Dict[str, Any]:
     global _session_active, _session_duration_seconds
     if _session_active:
@@ -182,7 +257,7 @@ def session_stop() -> Dict[str, Any]:
     return {"success": True, "duration": _session_duration_seconds}
 
 
-@app.get("/api/session_summary")
+@app.get("/api/session_summary", dependencies=[Depends(require_token)])
 def session_summary() -> Dict[str, Any]:
     with _pipeline_lock:
         pipe = get_pipeline()
@@ -233,6 +308,14 @@ async def ws_pose(websocket: WebSocket) -> None:
       - bytes: frame JPEG (opsional diawali header 8-byte timestamp uint64 little-endian atau JPEG langsung)
       - text JSON: kontrol ('set_mode', 'reset', 'ping') atau {'type': 'frame', 'jpeg_b64': ..., 'ts': ...}
     """
+    header_token = _extract_bearer(websocket.headers.get("authorization"))
+    query_token = websocket.query_params.get("token", "").strip()
+    if not _is_authorized(header_token or query_token):
+        # Accept lalu langsung close kode 4401 agar klien RN menerima event.code === 4401
+        await websocket.accept()
+        await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Unauthorized")
+        return
+
     await websocket.accept()
     with _pipeline_lock:
         pipe = get_pipeline()
@@ -255,6 +338,9 @@ async def ws_pose(websocket: WebSocket) -> None:
             client_ts = None
 
             if raw_bytes is not None:
+                if len(raw_bytes) > MAX_FRAME_BYTES:
+                    await websocket.send_text(json.dumps({"type": "error", "message": "frame_too_large"}))
+                    continue
                 # Dukung JPEG mentah (FF D8 ...) atau [8-byte timestamp ms] + JPEG
                 if len(raw_bytes) > 10 and raw_bytes[0:2] != b"\xff\xd8" and raw_bytes[8:10] == b"\xff\xd8":
                     client_ts = int.from_bytes(raw_bytes[:8], "little")
@@ -291,7 +377,13 @@ async def ws_pose(websocket: WebSocket) -> None:
                     b64_str = payload["jpeg_b64"]
                     if "," in b64_str:
                         b64_str = b64_str.split(",", 1)[1]
+                    if len(b64_str) > MAX_FRAME_BYTES * 2:
+                        await websocket.send_text(json.dumps({"type": "error", "message": "frame_too_large"}))
+                        continue
                     jpg = base64.b64decode(b64_str)
+                    if len(jpg) > MAX_FRAME_BYTES:
+                        await websocket.send_text(json.dumps({"type": "error", "message": "frame_too_large"}))
+                        continue
                     result = await asyncio.to_thread(_infer_jpeg_bytes, jpg)
                     if "ts" in payload:
                         result["ts"] = payload["ts"]

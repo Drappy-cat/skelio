@@ -8,7 +8,10 @@ import type {
   WebSocketServerMessage,
 } from '../engine/types';
 
-export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
+export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'unauthorized';
+
+// Kode close WebSocket kustom dari server: token/PIN salah atau kosong.
+const CLOSE_UNAUTHORIZED = 4401;
 
 interface UsePoseWebSocketResult {
   status: ConnectionStatus;
@@ -26,7 +29,7 @@ interface UsePoseWebSocketResult {
 
 const IN_FLIGHT_STALE_MS = 1500;
 
-export function usePoseWebSocket(wsUrl: string): UsePoseWebSocketResult {
+export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocketResult {
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
   const [activeMode, setActiveMode] = useState<ExerciseMode>('PUSH-UP');
   const [persons, setPersons] = useState<PersonTelemetry[]>([]);
@@ -86,7 +89,12 @@ export function usePoseWebSocket(wsUrl: string): UsePoseWebSocketResult {
       setStatus('connecting');
       inFlightRef.current = false;
 
-      const ws = new WebSocket(wsUrl.trim());
+      const cleanToken = (token ?? '').trim();
+      const ws = cleanToken
+        ? new WebSocket(wsUrl.trim(), null, {
+            headers: { Authorization: `Bearer ${cleanToken}` },
+          })
+        : new WebSocket(wsUrl.trim());
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -140,13 +148,19 @@ export function usePoseWebSocket(wsUrl: string): UsePoseWebSocketResult {
         pendingFrameRef.current = null;
       };
 
-      ws.onclose = () => {
+      ws.onclose = event => {
         inFlightRef.current = false;
         pendingFrameRef.current = null;
-        if (!closedByUser) {
-          setStatus('disconnected');
-          reconnectTimer = setTimeout(connect, 1800);
+        if (closedByUser) {
+          return;
         }
+        if (event.code === CLOSE_UNAUTHORIZED) {
+          // Token salah: jangan reconnect terus-menerus, tunggu pengguna memperbaiki token.
+          setStatus('unauthorized');
+          return;
+        }
+        setStatus('disconnected');
+        reconnectTimer = setTimeout(connect, 1800);
       };
     };
 
@@ -162,7 +176,7 @@ export function usePoseWebSocket(wsUrl: string): UsePoseWebSocketResult {
         wsRef.current = null;
       }
     };
-  }, [wsUrl, smoothPersons]);
+  }, [wsUrl, token, smoothPersons]);
 
   const canSendFrame = useCallback((): boolean => {
     const ws = wsRef.current;

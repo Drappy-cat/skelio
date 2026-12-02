@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Image,
   Linking,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -12,6 +11,7 @@ import {
 import logoImg from '../assets/skelio_logo.png';
 import { AppIcon, type IconName } from '../components/AppIcon';
 import { AppShell, DetailShell } from '../components/AppShell';
+import { ServerConfigModal } from '../components/ServerConfigModal';
 import { systemBridge } from '../engine/systemBridge';
 import { getInitials, useApp } from '../state/AppContext';
 import { palette, radius, touch, typeScale } from '../theme/tokens';
@@ -265,7 +265,6 @@ export const EditProfileScreen: React.FC = () => {
 export const SettingsScreen: React.FC = () => {
   const { settings, updateSettings, previousScreen, go, t } = useApp();
   const [wsModal, setWsModal] = useState(false);
-  const [draftWs, setDraftWs] = useState(settings.wsUrl);
 
   const backTarget = previousScreen === 'analyze' ? 'analyze' : 'profile';
 
@@ -354,10 +353,7 @@ export const SettingsScreen: React.FC = () => {
 
         <Pressable
           accessibilityRole="button"
-          onPress={() => {
-            setDraftWs(settings.wsUrl);
-            setWsModal(true);
-          }}
+          onPress={() => setWsModal(true)}
           style={styles.toggleRow}>
           <View style={styles.toggleCopy}>
             <Text style={styles.toggleTitle}>{t('Alamat Server WebSocket')}</Text>
@@ -386,43 +382,7 @@ export const SettingsScreen: React.FC = () => {
         </Pressable>
       </View>
 
-      <Modal
-        visible={wsModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setWsModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t('Alamat Server WebSocket')}</Text>
-            <TextInput
-              value={draftWs}
-              onChangeText={setDraftWs}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.inputBox}
-            />
-            <View style={styles.modalBtnRow}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setWsModal(false)}
-                style={styles.cancelBtn}>
-                <Text style={styles.cancelBtnText}>{t('Batal')}</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={async () => {
-                  if (draftWs.trim()) {
-                    await updateSettings({ wsUrl: draftWs.trim() });
-                  }
-                  setWsModal(false);
-                }}
-                style={[styles.primaryBtn, { marginTop: 0, flex: 1 }]}>
-                <Text style={styles.primaryBtnText}>{t('Simpan & Hubungkan')}</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
+      <ServerConfigModal visible={wsModal} onClose={() => setWsModal(false)} />
     </DetailShell>
   );
 };

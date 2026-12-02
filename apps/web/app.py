@@ -26,9 +26,18 @@ app = Flask(
 )
 
 
+_raw_cors = os.environ.get('SKELIO_CORS_ORIGINS', '*').strip()
+ALLOWED_CORS_ORIGINS = [o.strip() for o in _raw_cors.split(',') if o.strip()] or ['*']
+
+
 @app.after_request
 def add_cors_headers(response):
-    response.headers['Access-Control-Allow-Origin'] = '*'
+    req_origin = request.headers.get('Origin')
+    if '*' in ALLOWED_CORS_ORIGINS:
+        response.headers['Access-Control-Allow-Origin'] = '*'
+    elif req_origin and req_origin in ALLOWED_CORS_ORIGINS:
+        response.headers['Access-Control-Allow-Origin'] = req_origin
+        response.headers['Vary'] = 'Origin'
     response.headers['Access-Control-Allow-Headers'] = 'Content-Type,Authorization'
     response.headers['Access-Control-Allow-Methods'] = 'GET,PUT,POST,DELETE,OPTIONS'
     return response
