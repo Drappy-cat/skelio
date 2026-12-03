@@ -39,8 +39,11 @@ export interface TelemetryPacket {
 
 export type WebSocketServerMessage =
   | TelemetryPacket
-  | { type: 'connected'; active_mode: ExerciseMode; imgsz: number }
+  | { type: 'connected'; active_mode: ExerciseMode; imgsz: number; model?: string }
   | { type: 'mode_updated'; active_mode: ExerciseMode }
   | { type: 'reset_done' }
+  | { type: 'dropped'; ts?: number }
+  | { type: 'session_started' }
+  | { type: 'session_stopped'; duration: number }
   | { type: 'pong'; ts?: number }
   | { type: 'error'; message: string };

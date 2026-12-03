@@ -121,7 +121,7 @@ def get_pipeline() -> BiomechanicalPipeline:
     """Menginisialisasi dan mengembalikan instance tunggal BiomechanicalPipeline."""
     global _pipeline
     if _pipeline is None:
-        model_path = resolve_pose_model(ROOT_DIR, tier=MODEL_TIER, prefer_gpu_pt=False)
+        model_path = resolve_pose_model(ROOT_DIR, tier=MODEL_TIER, prefer_gpu_pt=True)
         _pipeline = BiomechanicalPipeline(pose_model_path=model_path, imgsz=DEFAULT_IMGSZ)
     return _pipeline
 

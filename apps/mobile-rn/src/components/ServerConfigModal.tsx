@@ -72,7 +72,9 @@ function describeClass(cls: ServerUrlClass, dark: boolean, en: boolean): ClassIn
       return {
         label: en ? 'Invalid address' : 'Alamat tidak valid',
         color: danger,
-        hint: en ? 'Example: 192.168.18.10 or wss://name.example.com' : 'Contoh: 192.168.18.10 atau wss://nama.example.com',
+        hint: en
+          ? 'Example: 192.168.18.10 or wss://user-skelio.hf.space/ws/pose'
+          : 'Contoh: 192.168.18.10 atau wss://user-skelio.hf.space/ws/pose',
       };
   }
 }

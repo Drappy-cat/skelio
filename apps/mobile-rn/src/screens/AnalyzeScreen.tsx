@@ -32,7 +32,7 @@ import { palette, radius, touch, typeScale } from '../theme/tokens';
 
 const EXERCISE_CHOICES: ExerciseLabel[] = ['Push-up', 'Sit-up', 'Squat', 'Auto'];
 const TARGET_STREAM_WIDTH = 256;
-const JPEG_QUALITY = 50;
+const JPEG_QUALITY = 45;
 
 const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => setTimeout(() => resolve(), ms));
@@ -73,6 +73,10 @@ export const AnalyzeScreen: React.FC = () => {
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const cameraRef = useRef<CameraRef>(null);
+  const sessionIdRef = useRef<string>(
+    `mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+  );
+  const rttRef = useRef<number>(0);
   const prevRepRef = useRef<number>(0);
   const prevCleanRef = useRef<number>(0);
   const angleSamplesRef = useRef<number[]>([]);
@@ -88,7 +92,11 @@ export const AnalyzeScreen: React.FC = () => {
     queueOrSendFrame,
     setMode,
     resetReps,
-  } = usePoseWebSocket(settings.wsUrl, settings.apiToken);
+  } = usePoseWebSocket(settings.wsUrl, settings.apiToken, sessionIdRef.current);
+
+  useEffect(() => {
+    rttRef.current = rttMs;
+  }, [rttMs]);
 
   useEffect(() => {
     if (!hasPermission) {
@@ -125,6 +133,7 @@ export const AnalyzeScreen: React.FC = () => {
           await sleep(16);
           continue;
         }
+        const frameStart = Date.now();
         let rawImage: NitroImage | null = null;
         let resizedImage: NitroImage | null = null;
         try {
@@ -147,7 +156,10 @@ export const AnalyzeScreen: React.FC = () => {
             rawImage?.dispose();
           } catch {}
         }
-        await sleep(4);
+        // Pacing adaptif: ~19 FPS pada cloud/HF (hemat upload 4G & 2 vCPU), penuh pada LAN/USB
+        const minIntervalMs = rttRef.current >= 90 ? 52 : 16;
+        const waitMs = Math.max(4, minIntervalMs - (Date.now() - frameStart));
+        await sleep(waitMs);
       }
     };
 
@@ -230,7 +242,10 @@ export const AnalyzeScreen: React.FC = () => {
 
   const handleToggleSession = async () => {
     const httpBase = wsToHttpBase(settings.wsUrl);
-    const headers = authHeaders(settings.apiToken);
+    const headers: Record<string, string> = {
+      ...authHeaders(settings.apiToken),
+      'X-Session-Id': sessionIdRef.current,
+    };
     if (!sessionRunning) {
       handleReset();
       setElapsedSec(0);

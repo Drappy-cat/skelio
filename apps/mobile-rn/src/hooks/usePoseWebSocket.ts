@@ -12,6 +12,8 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'un
 
 // Kode close WebSocket kustom dari server: token/PIN salah atau kosong.
 const CLOSE_UNAUTHORIZED = 4401;
+const IN_FLIGHT_STALE_MS = 2500;
+const FPS_WINDOW_SIZE = 15;
 
 interface UsePoseWebSocketResult {
   status: ConnectionStatus;
@@ -27,9 +29,38 @@ interface UsePoseWebSocketResult {
   resetReps: () => void;
 }
 
-const IN_FLIGHT_STALE_MS = 1500;
+/**
+ * Menambahkan header 8-byte uint64 little-endian timestamp (ms) di depan JPEG.
+ * Didukung langsung oleh apps/api/main.py dan deploy/huggingface/app/main.py
+ * agar client bisa mengukur RTT nyata dan membuang paket out-of-order.
+ */
+function packTimestampedJpeg(jpegBuffer: ArrayBuffer, tsMs: number): ArrayBuffer {
+  const src = new Uint8Array(jpegBuffer);
+  const out = new Uint8Array(8 + src.byteLength);
+  const view = new DataView(out.buffer);
+  const low = tsMs >>> 0;
+  const high = Math.floor(tsMs / 0x100000000) >>> 0;
+  view.setUint32(0, low, true);
+  view.setUint32(4, high, true);
+  out.set(src, 8);
+  return out.buffer;
+}
 
-export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocketResult {
+function appendSessionQuery(rawUrl: string, sessionId?: string): string {
+  const base = rawUrl.trim();
+  const sid = (sessionId ?? '').trim();
+  if (!base || !sid || base.includes('session_id=')) {
+    return base;
+  }
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}session_id=${encodeURIComponent(sid)}`;
+}
+
+export function usePoseWebSocket(
+  wsUrl: string,
+  token?: string,
+  sessionId?: string,
+): UsePoseWebSocketResult {
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
   const [activeMode, setActiveMode] = useState<ExerciseMode>('PUSH-UP');
   const [persons, setPersons] = useState<PersonTelemetry[]>([]);
@@ -38,10 +69,65 @@ export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocke
   const [inferMs, setInferMs] = useState<number>(0);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const inFlightRef = useRef<boolean>(false);
+  // Sliding-window pipelining: map ts -> waktu kirim lokal (ms)
+  const inFlightMapRef = useRef<Map<number, number>>(new Map());
   const pendingFrameRef = useRef<ArrayBuffer | null>(null);
-  const lastSendTsRef = useRef<number>(0);
+  const lastIssuedTsRef = useRef<number>(0);
+  const lastAppliedTsRef = useRef<number>(0);
+  const rttEwmaRef = useRef<number>(40);
+  const recvTimestampsRef = useRef<number[]>([]);
   const filtersRef = useRef<Map<number, OneEuroKeypointFilter>>(new Map());
+
+  const getMaxInFlight = useCallback((): number => {
+    const ewma = rttEwmaRef.current;
+    if (ewma >= 140) {
+      // Cloud / Hugging Face (RTT ~180-280ms): 4 frame paralel -> 15-20+ FPS mulus
+      return 4;
+    }
+    if (ewma >= 60) {
+      return 3;
+    }
+    // LAN / USB (RTT < 60ms): cukup 2 slot agar respons instan tanpa antrean
+    return 2;
+  }, []);
+
+  const pruneStaleInFlight = useCallback((now: number) => {
+    const map = inFlightMapRef.current;
+    for (const [ts, sentAt] of map.entries()) {
+      if (now - sentAt > IN_FLIGHT_STALE_MS) {
+        map.delete(ts);
+      }
+    }
+  }, []);
+
+  const dispatchBuffer = useCallback((ws: WebSocket, jpegBuffer: ArrayBuffer): boolean => {
+    if (ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    const now = Date.now();
+    const ts = Math.max(now, lastIssuedTsRef.current + 1);
+    lastIssuedTsRef.current = ts;
+    inFlightMapRef.current.set(ts, now);
+    ws.send(packTimestampedJpeg(jpegBuffer, ts));
+    return true;
+  }, []);
+
+  const flushPending = useCallback(
+    (ws: WebSocket) => {
+      const now = Date.now();
+      pruneStaleInFlight(now);
+      if (
+        pendingFrameRef.current &&
+        ws.readyState === WebSocket.OPEN &&
+        inFlightMapRef.current.size < getMaxInFlight()
+      ) {
+        const nextFrame = pendingFrameRef.current;
+        pendingFrameRef.current = null;
+        dispatchBuffer(ws, nextFrame);
+      }
+    },
+    [dispatchBuffer, getMaxInFlight, pruneStaleInFlight],
+  );
 
   const smoothPersons = useCallback((rawPersons: PersonTelemetry[]): PersonTelemetry[] => {
     const now = Date.now();
@@ -82,19 +168,23 @@ export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocke
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
-      if (closedByUser || !wsUrl.trim()) {
+      const targetUrl = appendSessionQuery(wsUrl, sessionId);
+      if (closedByUser || !targetUrl) {
         return;
       }
 
       setStatus('connecting');
-      inFlightRef.current = false;
+      inFlightMapRef.current.clear();
+      pendingFrameRef.current = null;
+      lastAppliedTsRef.current = 0;
+      recvTimestampsRef.current = [];
 
       const cleanToken = (token ?? '').trim();
       const ws = cleanToken
-        ? new WebSocket(wsUrl.trim(), null, {
+        ? new WebSocket(targetUrl, null, {
             headers: { Authorization: `Bearer ${cleanToken}` },
           })
-        : new WebSocket(wsUrl.trim());
+        : new WebSocket(targetUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -111,45 +201,80 @@ export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocke
           const msg = JSON.parse(event.data) as WebSocketServerMessage;
           if (msg.type === 'connected' || msg.type === 'mode_updated') {
             setActiveMode(msg.active_mode);
+          } else if (msg.type === 'dropped') {
+            // Server membuang frame antrean lama: bebaskan slot sliding window segera
+            if (typeof msg.ts === 'number') {
+              inFlightMapRef.current.delete(msg.ts);
+            }
+            flushPending(ws);
           } else if (msg.type === 'telemetry') {
             const packet = msg as TelemetryPacket;
             const now = Date.now();
-            if (lastSendTsRef.current > 0) {
-              setRttMs(Math.max(0, now - lastSendTsRef.current));
+
+            let sentAt: number | undefined;
+            if (typeof packet.ts === 'number') {
+              sentAt = inFlightMapRef.current.get(packet.ts);
+              inFlightMapRef.current.delete(packet.ts);
+            } else {
+              const firstKey = inFlightMapRef.current.keys().next().value;
+              if (typeof firstKey === 'number') {
+                sentAt = inFlightMapRef.current.get(firstKey);
+                inFlightMapRef.current.delete(firstKey);
+              }
             }
 
-            // Pipelining: segera kirim frame pending tanpa menunggu siklus capture baru
-            const nextFrame = pendingFrameRef.current;
-            if (nextFrame && ws.readyState === WebSocket.OPEN) {
-              pendingFrameRef.current = null;
-              inFlightRef.current = true;
-              lastSendTsRef.current = now;
-              ws.send(nextFrame);
+            if (typeof sentAt === 'number') {
+              const measuredRtt = Math.max(0, now - sentAt);
+              rttEwmaRef.current = rttEwmaRef.current * 0.75 + measuredRtt * 0.25;
+              setRttMs(Math.round(measuredRtt));
+            }
+
+            // Segera isi slot sliding window yang baru kosong
+            flushPending(ws);
+
+            // Buang paket yang datang terlambat (out-of-order)
+            if (typeof packet.ts === 'number') {
+              if (packet.ts < lastAppliedTsRef.current) {
+                return;
+              }
+              lastAppliedTsRef.current = packet.ts;
+            }
+
+            // Hitung FPS tampilan aktual di ponsel (window 15 paket terakhir)
+            const stamps = recvTimestampsRef.current;
+            stamps.push(now);
+            if (stamps.length > FPS_WINDOW_SIZE) {
+              stamps.shift();
+            }
+            if (stamps.length >= 2) {
+              const elapsedSec = (stamps[stamps.length - 1] - stamps[0]) / 1000;
+              if (elapsedSec > 0.01) {
+                setFps(Math.round(((stamps.length - 1) / elapsedSec) * 10) / 10);
+              }
             } else {
-              inFlightRef.current = false;
+              setFps(packet.fps ?? 0);
             }
 
             if (typeof packet.infer_ms === 'number') {
               setInferMs(Math.round(packet.infer_ms));
             }
-            setFps(packet.fps ?? 0);
             setActiveMode(packet.active_mode);
             setPersons(smoothPersons(packet.persons ?? []));
           } else if (msg.type === 'reset_done') {
             setPersons([]);
           }
         } catch {
-          inFlightRef.current = false;
+          inFlightMapRef.current.clear();
         }
       };
 
       ws.onerror = () => {
-        inFlightRef.current = false;
+        inFlightMapRef.current.clear();
         pendingFrameRef.current = null;
       };
 
       ws.onclose = event => {
-        inFlightRef.current = false;
+        inFlightMapRef.current.clear();
         pendingFrameRef.current = null;
         if (closedByUser) {
           return;
@@ -176,18 +301,16 @@ export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocke
         wsRef.current = null;
       }
     };
-  }, [wsUrl, token, smoothPersons]);
+  }, [wsUrl, token, sessionId, smoothPersons, flushPending]);
 
   const canSendFrame = useCallback((): boolean => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return false;
     }
-    if (inFlightRef.current && Date.now() - lastSendTsRef.current < IN_FLIGHT_STALE_MS) {
-      return false;
-    }
-    return true;
-  }, []);
+    pruneStaleInFlight(Date.now());
+    return inFlightMapRef.current.size < getMaxInFlight();
+  }, [getMaxInFlight, pruneStaleInFlight]);
 
   const sendFrame = useCallback(
     (jpegBuffer: ArrayBuffer): boolean => {
@@ -198,12 +321,9 @@ export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocke
       if (!ws) {
         return false;
       }
-      inFlightRef.current = true;
-      lastSendTsRef.current = Date.now();
-      ws.send(jpegBuffer);
-      return true;
+      return dispatchBuffer(ws, jpegBuffer);
     },
-    [canSendFrame],
+    [canSendFrame, dispatchBuffer],
   );
 
   const queueOrSendFrame = useCallback(
@@ -214,15 +334,12 @@ export function usePoseWebSocket(wsUrl: string, token?: string): UsePoseWebSocke
       }
       if (canSendFrame()) {
         pendingFrameRef.current = null;
-        inFlightRef.current = true;
-        lastSendTsRef.current = Date.now();
-        ws.send(jpegBuffer);
-        return true;
+        return dispatchBuffer(ws, jpegBuffer);
       }
       pendingFrameRef.current = jpegBuffer;
       return true;
     },
-    [canSendFrame],
+    [canSendFrame, dispatchBuffer],
   );
 
   const setMode = useCallback((mode: ExerciseMode) => {

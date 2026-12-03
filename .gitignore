@@ -60,6 +60,7 @@ yolo11x-pose/
 *.engine
 *.onnx
 !models/*.onnx
+!deploy/huggingface/models/*.onnx
 epoch*.pt
 output_demo/
 *.log
