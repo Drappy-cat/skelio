@@ -6,6 +6,7 @@ interface SkeletonOverlayProps {
   width: number;
   height: number;
   persons: PersonTelemetry[];
+  lockedLabel?: string;
 }
 
 const PERSON_COLORS = ['#00e6ff', '#50ff50', '#ff8c00'];
@@ -58,6 +59,7 @@ export const SkeletonOverlay: React.FC<SkeletonOverlayProps> = ({
   width,
   height,
   persons,
+  lockedLabel = 'TERKUNCI',
 }) => {
   if (width <= 0 || height <= 0 || persons.length === 0) {
     return null;
@@ -131,7 +133,9 @@ export const SkeletonOverlay: React.FC<SkeletonOverlayProps> = ({
                       top: bbox.y,
                       width: bbox.w,
                       height: bbox.h,
-                      borderColor: color,
+                      borderColor: person.locked ? '#22c55e' : color,
+                      borderStyle: person.locked ? 'solid' : 'dashed',
+                      borderWidth: person.locked ? 2 : 1.5,
                     },
                   ]}
                 />
@@ -141,10 +145,12 @@ export const SkeletonOverlay: React.FC<SkeletonOverlayProps> = ({
                     {
                       left: bbox.x + 4,
                       top: Math.max(4, bbox.y - 16),
-                      color,
+                      color: person.locked ? '#22c55e' : color,
                     },
                   ]}>
-                  {`P${person.rank} • ${person.exercise}`}
+                  {person.locked
+                    ? `${lockedLabel} • ${person.exercise}`
+                    : `P${person.rank} • ${person.exercise}`}
                 </Text>
               </>
             )}

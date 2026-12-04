@@ -24,6 +24,8 @@ export interface PersonTelemetry {
   edges: [number, number][];
   keypoints: NormalizedKeypoint[];
   palms: PalmPoint[];
+  locked?: boolean;
+  bbox?: [number, number, number, number];
 }
 
 export interface TelemetryPacket {
@@ -42,6 +44,8 @@ export type WebSocketServerMessage =
   | { type: 'connected'; active_mode: ExerciseMode; imgsz: number; model?: string }
   | { type: 'mode_updated'; active_mode: ExerciseMode }
   | { type: 'reset_done' }
+  | { type: 'target_locked'; x?: number; y?: number }
+  | { type: 'target_unlocked' }
   | { type: 'dropped'; ts?: number }
   | { type: 'session_started' }
   | { type: 'session_stopped'; duration: number }

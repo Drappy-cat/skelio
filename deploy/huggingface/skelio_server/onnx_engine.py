@@ -54,7 +54,7 @@ class OnnxPoseEngine:
         num_threads: int = 2,
         conf_thresh: float = 0.35,
         iou_thresh: float = 0.55,
-        max_persons: int = 1,
+        max_persons: int = 4,
     ) -> None:
         if not os.path.exists(model_path):
             raise FileNotFoundError(f"Model ONNX tidak ditemukan: {model_path}")

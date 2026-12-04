@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  type GestureResponderEvent,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
+  Vibration,
   View,
 } from 'react-native';
 import type { Image as NitroImage } from 'react-native-nitro-image';
@@ -73,8 +75,10 @@ export const AnalyzeScreen: React.FC = () => {
 
   const [sessionRunning, setSessionRunning] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [tapMarker, setTapMarker] = useState<{ x: number; y: number } | null>(null);
 
   const cameraRef = useRef<CameraRef>(null);
+  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIdRef = useRef<string>(
     `mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
   );
@@ -106,6 +110,34 @@ export const AnalyzeScreen: React.FC = () => {
     : wsEngine.status === 'connected';
   const setMode = isLocal ? localEngine.setMode : wsEngine.setMode;
   const resetReps = isLocal ? localEngine.resetReps : wsEngine.resetReps;
+  const lockTarget = isLocal ? localEngine.lockTarget : wsEngine.lockTarget;
+  const unlockTarget = isLocal ? localEngine.unlockTarget : wsEngine.unlockTarget;
+
+  useEffect(() => {
+    return () => {
+      if (tapTimerRef.current) {
+        clearTimeout(tapTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCameraTap = (e: GestureResponderEvent) => {
+    if (viewport.width <= 0 || viewport.height <= 0) return;
+    const { locationX, locationY } = e.nativeEvent;
+    const nx = Math.max(0, Math.min(1, locationX / viewport.width));
+    const ny = Math.max(0, Math.min(1, locationY / viewport.height));
+    lockTarget(nx, ny);
+    setTapMarker({ x: locationX, y: locationY });
+    if (tapTimerRef.current) {
+      clearTimeout(tapTimerRef.current);
+    }
+    tapTimerRef.current = setTimeout(() => setTapMarker(null), 1100);
+    if (settings.vibration) {
+      try {
+        Vibration.vibrate(25);
+      } catch {}
+    }
+  };
 
   useEffect(() => {
     rttRef.current = rttMs;
@@ -479,7 +511,25 @@ export const AnalyzeScreen: React.FC = () => {
               width={viewport.width}
               height={viewport.height}
               persons={persons}
+              lockedLabel={t('TERKUNCI')}
             />
+          )}
+          {/* Lapisan Tap-to-Lock: ketuk badan atlet di kamera untuk mengunci target */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('Ketuk badan untuk kunci target')}
+            onPress={handleCameraTap}
+            style={StyleSheet.absoluteFill}
+          />
+          {tapMarker && (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.tapRing,
+                { left: tapMarker.x - 24, top: tapMarker.y - 24 },
+              ]}>
+              <View style={styles.tapRingDot} />
+            </View>
           )}
         </>
       )}
@@ -497,8 +547,18 @@ export const AnalyzeScreen: React.FC = () => {
         </Text>
       </View>
 
-      {/* HUD Kanan Atas: Waktu Sesi atau Toggle Fullscreen di Landscape */}
+      {/* HUD Kanan Atas: Status Kunci Target, Waktu Sesi, & Toggle Fullscreen */}
       <View style={styles.hudTopRight}>
+        {primary?.locked && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('Lepas kunci target')}
+            onPress={unlockTarget}
+            style={styles.lockChip}>
+            <View style={styles.lockChipDot} />
+            <Text style={styles.lockChipText}>{`${t('TERKUNCI')} ×`}</Text>
+          </Pressable>
+        )}
         {sessionRunning && (
           <View style={styles.timerChip}>
             <Text style={styles.timerText}>{formatClock(elapsedSec)}</Text>
@@ -916,6 +976,45 @@ const styles = StyleSheet.create({
     color: palette.wineOnDark,
     fontSize: typeScale.caption,
     fontWeight: '700',
+  },
+  lockChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(16, 17, 21, 0.82)',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: '#22c55e',
+  },
+  lockChipDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#22c55e',
+  },
+  lockChipText: {
+    color: '#86efac',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  tapRing: {
+    position: 'absolute',
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 2,
+    borderColor: '#22c55e',
+    backgroundColor: 'rgba(34, 197, 94, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tapRingDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#22c55e',
   },
   hudBottomRow: {
     position: 'absolute',

@@ -256,6 +256,11 @@ class SessionPipeline:
         self.persons: Dict[int, PersonState] = {}
         self.active_mode = initial_mode
         self.person_timeout = 5.0
+        self.lock_grace_sec = 2.5
+        self.locked_track_id: Optional[int] = None
+        self.locked_last_bbox: Optional[Tuple[float, float, float, float]] = None
+        self.locked_last_seen: float = 0.0
+        self.pending_tap: Optional[Tuple[float, float, float]] = None
 
         self.session_active = False
         self.session_start_time = time.time()
@@ -268,6 +273,155 @@ class SessionPipeline:
         self.last_infer_ms = 0.0
         self._fps_timestamps: deque = deque(maxlen=20)
         self._proc_ms_buf: deque = deque(maxlen=20)
+
+    def lock_at_point(self, nx: float, ny: float) -> None:
+        cx = max(0.0, min(1.0, float(nx)))
+        cy = max(0.0, min(1.0, float(ny)))
+        self.pending_tap = (cx, cy, time.time())
+
+    def unlock_target(self) -> None:
+        self.locked_track_id = None
+        self.locked_last_bbox = None
+        self.locked_last_seen = 0.0
+        self.pending_tap = None
+
+    def _normalize_bbox(self, bbox: np.ndarray, inv_w: float, inv_h: float) -> Tuple[float, float, float, float]:
+        return (
+            max(0.0, min(1.0, float(bbox[0]) * inv_w)),
+            max(0.0, min(1.0, float(bbox[1]) * inv_h)),
+            max(0.0, min(1.0, float(bbox[2]) * inv_w)),
+            max(0.0, min(1.0, float(bbox[3]) * inv_h)),
+        )
+
+    @staticmethod
+    def _norm_iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
+        xx1 = max(a[0], b[0])
+        yy1 = max(a[1], b[1])
+        xx2 = min(a[2], b[2])
+        yy2 = min(a[3], b[3])
+        inter = max(0.0, xx2 - xx1) * max(0.0, yy2 - yy1)
+        if inter <= 0.0:
+            return 0.0
+        area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+        area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+        return inter / (area_a + area_b - inter + 1e-6)
+
+    def _athlete_priority_score(
+        self, tid: int, det: Dict[str, Any], norm_bbox: Tuple[float, float, float, float]
+    ) -> float:
+        bw = max(0.0, norm_bbox[2] - norm_bbox[0])
+        bh = max(0.0, norm_bbox[3] - norm_bbox[1])
+        area_score = min(1.0, (bw * bh) / 0.35) * 0.45
+        cx = 0.5 * (norm_bbox[0] + norm_bbox[2])
+        cy = 0.5 * (norm_bbox[1] + norm_bbox[3])
+        center_dist = math.hypot(cx - 0.5, cy - 0.5)
+        center_score = max(0.0, 1.0 - center_dist / 0.70) * 0.25
+
+        kpts = det["keypoints"]
+        confs = det["confidences"]
+        vis_ratio = float(np.sum(confs >= 0.35)) / max(1, len(confs))
+        vis_score = vis_ratio * 0.15
+
+        posture_bonus = 0.0
+        sh_idx, hip_idx = (5, 11) if len(kpts) == 17 else (1, 7)
+        if sh_idx < len(kpts) and hip_idx < len(kpts) and confs[sh_idx] >= 0.35 and confs[hip_idx] >= 0.35:
+            dx = abs(float(kpts[sh_idx][0]) - float(kpts[hip_idx][0]))
+            dy = abs(float(kpts[sh_idx][1]) - float(kpts[hip_idx][1]))
+            if self.active_mode in ("PUSH-UP", "SIT-UP") and dx > dy * 0.8:
+                posture_bonus = 0.10
+            elif self.active_mode == "SQUAT" and dy > dx * 1.1:
+                posture_bonus = 0.10
+
+        conf_score = max(0.0, min(1.0, float(det["score"]))) * 0.05
+        existing = self.persons.get(tid)
+        loyalty = 0.50 if (existing is not None and existing.rep_count > 0) else 0.0
+        return area_score + center_score + vis_score + posture_bonus + conf_score + loyalty
+
+    def _select_locked_target(
+        self,
+        tracked: List[Tuple[int, Dict[str, Any]]],
+        inv_w: float,
+        inv_h: float,
+        now: float,
+    ) -> List[Tuple[int, Dict[str, Any], Tuple[float, float, float, float]]]:
+        items = [(tid, det, self._normalize_bbox(det["bbox"], inv_w, inv_h)) for tid, det in tracked]
+
+        # 1. Manual Tap-to-Lock
+        if self.pending_tap is not None:
+            nx, ny, at_sec = self.pending_tap
+            if (now - at_sec) > 1.5:
+                self.pending_tap = None
+            elif items:
+                pad = 0.06
+                best_tap = None
+                best_dist = float("inf")
+                for it in items:
+                    x1, y1, x2, y2 = it[2]
+                    if (x1 - pad) <= nx <= (x2 + pad) and (y1 - pad) <= ny <= (y2 + pad):
+                        d = math.hypot(0.5 * (x1 + x2) - nx, 0.5 * (y1 + y2) - ny)
+                        if d < best_dist:
+                            best_dist = d
+                            best_tap = it
+                if best_tap is None:
+                    for it in items:
+                        x1, y1, x2, y2 = it[2]
+                        d = math.hypot(0.5 * (x1 + x2) - nx, 0.5 * (y1 + y2) - ny)
+                        if d <= 0.32 and d < best_dist:
+                            best_dist = d
+                            best_tap = it
+                if best_tap is not None:
+                    self.locked_track_id = best_tap[0]
+                    self.locked_last_bbox = best_tap[2]
+                    self.locked_last_seen = now
+                    self.pending_tap = None
+                    return [best_tap]
+
+        # 2. Sticky Lock Retention + Spatial Re-ID
+        if self.locked_track_id is not None:
+            for it in items:
+                if it[0] == self.locked_track_id:
+                    self.locked_last_bbox = it[2]
+                    self.locked_last_seen = now
+                    return [it]
+
+            if (now - self.locked_last_seen) <= self.lock_grace_sec:
+                if self.locked_last_bbox is not None and items:
+                    lx1, ly1, lx2, ly2 = self.locked_last_bbox
+                    lcx, lcy = 0.5 * (lx1 + lx2), 0.5 * (ly1 + ly2)
+                    best_reid = None
+                    best_reid_score = 0.0
+                    for it in items:
+                        iou = self._norm_iou(it[2], self.locked_last_bbox)
+                        icx = 0.5 * (it[2][0] + it[2][2])
+                        icy = 0.5 * (it[2][1] + it[2][3])
+                        cdist = math.hypot(icx - lcx, icy - lcy)
+                        if iou >= 0.35 or cdist <= 0.16:
+                            score = iou + max(0.0, 0.4 * (1.0 - cdist / 0.25))
+                            if score > best_reid_score:
+                                best_reid_score = score
+                                best_reid = it
+                    if best_reid is not None:
+                        old_state = self.persons.get(self.locked_track_id)
+                        if old_state is not None and best_reid[0] not in self.persons:
+                            self.persons[best_reid[0]] = old_state
+                            del self.persons[self.locked_track_id]
+                        self.locked_track_id = best_reid[0]
+                        self.locked_last_bbox = best_reid[2]
+                        self.locked_last_seen = now
+                        return [best_reid]
+                return []
+
+            self.locked_track_id = None
+            self.locked_last_bbox = None
+
+        # 3. Auto-Lock atlet utama
+        if not items:
+            return []
+        best_auto = max(items, key=lambda it: self._athlete_priority_score(it[0], it[1], it[2]))
+        self.locked_track_id = best_auto[0]
+        self.locked_last_bbox = best_auto[2]
+        self.locked_last_seen = now
+        return [best_auto]
 
     def reset_reps(self) -> None:
         for p in self.persons.values():
@@ -527,8 +681,9 @@ class SessionPipeline:
         telemetry_persons: List[Dict[str, Any]] = []
         inv_w = 1.0 / max(1, w)
         inv_h = 1.0 / max(1, h)
+        selected = self._select_locked_target(tracked, inv_w, inv_h, now)
 
-        for rank, (tid, det) in enumerate(tracked):
+        for rank, (tid, det, norm_bbox) in enumerate(selected):
             if tid not in self.persons:
                 self.persons[tid] = PersonState()
             pstate = self.persons[tid]
@@ -577,6 +732,8 @@ class SessionPipeline:
                 "edges": limbs,
                 "keypoints": norm_kpts,
                 "palms": norm_palms,
+                "locked": True,
+                "bbox": [round(v, 4) for v in norm_bbox],
             })
 
         stale_p = [t for t, ps in self.persons.items() if (now - ps.last_seen) > self.person_timeout]

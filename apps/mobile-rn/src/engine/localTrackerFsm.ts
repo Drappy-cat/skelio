@@ -254,6 +254,11 @@ export class LocalSessionPipeline {
   private readonly tracker = new LightweightPersonTracker(0.25, 2000);
   private readonly persons = new Map<number, PersonState>();
   private readonly personTimeoutMs = 5000;
+  private readonly lockGraceMs = 2500;
+  private lockedTrackId: number | null = null;
+  private lockedLastBbox: [number, number, number, number] | null = null;
+  private lockedLastSeenMs = 0;
+  private pendingTap: { nx: number; ny: number; atMs: number } | null = null;
   public activeMode: ExerciseMode;
 
   constructor(initialMode: ExerciseMode = 'PUSH-UP') {
@@ -262,6 +267,19 @@ export class LocalSessionPipeline {
 
   public setMode(mode: ExerciseMode): void {
     this.activeMode = mode;
+  }
+
+  public lockAtPoint(nx: number, ny: number): void {
+    const cx = Math.max(0, Math.min(1, nx));
+    const cy = Math.max(0, Math.min(1, ny));
+    this.pendingTap = { nx: cx, ny: cy, atMs: Date.now() };
+  }
+
+  public unlockTarget(): void {
+    this.lockedTrackId = null;
+    this.lockedLastBbox = null;
+    this.lockedLastSeenMs = 0;
+    this.pendingTap = null;
   }
 
   public resetReps(): void {
@@ -278,6 +296,197 @@ export class LocalSessionPipeline {
   public resetAll(): void {
     this.persons.clear();
     this.tracker.reset();
+    this.unlockTarget();
+  }
+
+  private normalizeBbox(
+    bbox: [number, number, number, number],
+    invW: number,
+    invH: number,
+  ): [number, number, number, number] {
+    return [
+      Math.max(0, Math.min(1, bbox[0] * invW)),
+      Math.max(0, Math.min(1, bbox[1] * invH)),
+      Math.max(0, Math.min(1, bbox[2] * invW)),
+      Math.max(0, Math.min(1, bbox[3] * invH)),
+    ];
+  }
+
+  private athletePriorityScore(
+    tid: number,
+    det: LocalRawDetection,
+    normBbox: [number, number, number, number],
+  ): number {
+    const bw = Math.max(0, normBbox[2] - normBbox[0]);
+    const bh = Math.max(0, normBbox[3] - normBbox[1]);
+    const areaScore = Math.min(1, (bw * bh) / 0.35) * 0.45;
+    const cx = 0.5 * (normBbox[0] + normBbox[2]);
+    const cy = 0.5 * (normBbox[1] + normBbox[3]);
+    const centerDist = Math.hypot(cx - 0.5, cy - 0.5);
+    const centerScore = Math.max(0, 1 - centerDist / 0.7) * 0.25;
+
+    const kpts = det.keypoints;
+    let visCount = 0;
+    for (const pt of kpts) {
+      if (pt[2] >= 0.35) visCount++;
+    }
+    const visScore = (visCount / Math.max(1, kpts.length)) * 0.15;
+
+    let postureBonus = 0;
+    const shIdx = kpts.length === 17 ? 5 : 1;
+    const hipIdx = kpts.length === 17 ? 11 : 7;
+    if (
+      shIdx < kpts.length &&
+      hipIdx < kpts.length &&
+      kpts[shIdx][2] >= 0.35 &&
+      kpts[hipIdx][2] >= 0.35
+    ) {
+      const dx = Math.abs(kpts[shIdx][0] - kpts[hipIdx][0]);
+      const dy = Math.abs(kpts[shIdx][1] - kpts[hipIdx][1]);
+      if (
+        (this.activeMode === 'PUSH-UP' || this.activeMode === 'SIT-UP') &&
+        dx > dy * 0.8
+      ) {
+        postureBonus = 0.1;
+      } else if (this.activeMode === 'SQUAT' && dy > dx * 1.1) {
+        postureBonus = 0.1;
+      }
+    }
+
+    const confScore = Math.min(1, Math.max(0, det.score)) * 0.05;
+    const existing = this.persons.get(tid);
+    const loyalty = existing && existing.repCount > 0 ? 0.5 : 0;
+    return areaScore + centerScore + visScore + postureBonus + confScore + loyalty;
+  }
+
+  private selectLockedTarget(
+    tracked: Array<{ trackId: number; det: LocalRawDetection }>,
+    invW: number,
+    invH: number,
+    nowMs: number,
+  ): Array<{
+    trackId: number;
+    det: LocalRawDetection;
+    normBbox: [number, number, number, number];
+  }> {
+    const items = tracked.map(t => ({
+      ...t,
+      normBbox: this.normalizeBbox(t.det.bbox, invW, invH),
+    }));
+
+    // 1. Manual Tap-to-Lock (berlaku 1.5 detik sampai frame berikutnya cocok)
+    if (this.pendingTap) {
+      if (nowMs - this.pendingTap.atMs > 1500) {
+        this.pendingTap = null;
+      } else if (items.length > 0) {
+        const { nx, ny } = this.pendingTap;
+        const pad = 0.06;
+        let bestTap: (typeof items)[number] | null = null;
+        let bestDist = Infinity;
+
+        // Prioritaskan bbox yang langsung mencakup titik ketukan
+        for (const it of items) {
+          const [x1, y1, x2, y2] = it.normBbox;
+          if (nx >= x1 - pad && nx <= x2 + pad && ny >= y1 - pad && ny <= y2 + pad) {
+            const d = Math.hypot(0.5 * (x1 + x2) - nx, 0.5 * (y1 + y2) - ny);
+            if (d < bestDist) {
+              bestDist = d;
+              bestTap = it;
+            }
+          }
+        }
+        // Fallback ke pusat bbox terdekat dalam radius 0.32
+        if (!bestTap) {
+          for (const it of items) {
+            const [x1, y1, x2, y2] = it.normBbox;
+            const d = Math.hypot(0.5 * (x1 + x2) - nx, 0.5 * (y1 + y2) - ny);
+            if (d <= 0.32 && d < bestDist) {
+              bestDist = d;
+              bestTap = it;
+            }
+          }
+        }
+
+        if (bestTap) {
+          this.lockedTrackId = bestTap.trackId;
+          this.lockedLastBbox = bestTap.normBbox;
+          this.lockedLastSeenMs = nowMs;
+          this.pendingTap = null;
+          return [bestTap];
+        }
+      }
+    }
+
+    // 2. Pertahankan target yang sudah terkunci (anti-lompat ke orang lewat)
+    if (this.lockedTrackId !== null) {
+      const exact = items.find(it => it.trackId === this.lockedTrackId);
+      if (exact) {
+        this.lockedLastBbox = exact.normBbox;
+        this.lockedLastSeenMs = nowMs;
+        return [exact];
+      }
+
+      // Masih dalam grace window 2.5 detik: coba Spatial Re-ID di posisi terakhir
+      if (nowMs - this.lockedLastSeenMs <= this.lockGraceMs) {
+        if (this.lockedLastBbox && items.length > 0) {
+          const [lx1, ly1, lx2, ly2] = this.lockedLastBbox;
+          const lcx = 0.5 * (lx1 + lx2);
+          const lcy = 0.5 * (ly1 + ly2);
+          let reid: (typeof items)[number] | null = null;
+          let bestReidScore = 0;
+
+          for (const it of items) {
+            const iou = bboxIou(it.normBbox, this.lockedLastBbox);
+            const icx = 0.5 * (it.normBbox[0] + it.normBbox[2]);
+            const icy = 0.5 * (it.normBbox[1] + it.normBbox[3]);
+            const cdist = Math.hypot(icx - lcx, icy - lcy);
+            if (iou >= 0.35 || cdist <= 0.16) {
+              const score = iou + Math.max(0, 0.4 * (1 - cdist / 0.25));
+              if (score > bestReidScore) {
+                bestReidScore = score;
+                reid = it;
+              }
+            }
+          }
+
+          if (reid) {
+            const oldState = this.persons.get(this.lockedTrackId);
+            if (oldState && !this.persons.has(reid.trackId)) {
+              this.persons.set(reid.trackId, oldState);
+              this.persons.delete(this.lockedTrackId);
+            }
+            this.lockedTrackId = reid.trackId;
+            this.lockedLastBbox = reid.normBbox;
+            this.lockedLastSeenMs = nowMs;
+            return [reid];
+          }
+        }
+        // Tahan kunci tanpa melompat ke orang lain di latar belakang
+        return [];
+      }
+
+      // Grace window habis: lepas kunci lama agar bisa auto-lock atlet baru
+      this.lockedTrackId = null;
+      this.lockedLastBbox = null;
+    }
+
+    // 3. Auto-Lock atlet utama paling dominan di tengah & aktif berlatih
+    if (items.length === 0) {
+      return [];
+    }
+    let bestAuto = items[0];
+    let bestScore = this.athletePriorityScore(bestAuto.trackId, bestAuto.det, bestAuto.normBbox);
+    for (let i = 1; i < items.length; i++) {
+      const s = this.athletePriorityScore(items[i].trackId, items[i].det, items[i].normBbox);
+      if (s > bestScore) {
+        bestScore = s;
+        bestAuto = items[i];
+      }
+    }
+    this.lockedTrackId = bestAuto.trackId;
+    this.lockedLastBbox = bestAuto.normBbox;
+    this.lockedLastSeenMs = nowMs;
+    return [bestAuto];
   }
 
   private detectExerciseAuto(kpts: Array<[number, number]>, confs: number[]): ExerciseMode {
@@ -474,10 +683,11 @@ export class LocalSessionPipeline {
     const tracked = this.tracker.update(detections, nowMs);
     const invW = 1 / Math.max(1, frameW);
     const invH = 1 / Math.max(1, frameH);
+    const selected = this.selectLockedTarget(tracked, invW, invH, nowMs);
     const out: PersonTelemetry[] = [];
 
-    for (let rank = 0; rank < tracked.length; rank++) {
-      const { trackId, det } = tracked[rank];
+    for (let rank = 0; rank < selected.length; rank++) {
+      const { trackId, det, normBbox } = selected[rank];
       let pstate = this.persons.get(trackId);
       if (!pstate) {
         pstate = createPersonState(nowMs, this.activeMode);
@@ -522,6 +732,13 @@ export class LocalSessionPipeline {
         edges: limbs,
         keypoints: normKpts,
         palms,
+        locked: true,
+        bbox: [
+          Math.round(normBbox[0] * 10000) / 10000,
+          Math.round(normBbox[1] * 10000) / 10000,
+          Math.round(normBbox[2] * 10000) / 10000,
+          Math.round(normBbox[3] * 10000) / 10000,
+        ],
       });
     }
 

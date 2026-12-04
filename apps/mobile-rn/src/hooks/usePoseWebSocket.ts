@@ -27,6 +27,8 @@ interface UsePoseWebSocketResult {
   queueOrSendFrame: (jpegBuffer: ArrayBuffer) => boolean;
   setMode: (mode: ExerciseMode) => void;
   resetReps: () => void;
+  lockTarget: (nx: number, ny: number) => void;
+  unlockTarget: () => void;
 }
 
 /**
@@ -376,6 +378,20 @@ export function usePoseWebSocket(
     }
   }, []);
 
+  const lockTarget = useCallback((nx: number, ny: number) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'lock_target', x: nx, y: ny }));
+    }
+  }, []);
+
+  const unlockTarget = useCallback(() => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'unlock_target' }));
+    }
+  }, []);
+
   return {
     status,
     activeMode,
@@ -388,5 +404,7 @@ export function usePoseWebSocket(
     queueOrSendFrame,
     setMode,
     resetReps,
+    lockTarget,
+    unlockTarget,
   };
 }

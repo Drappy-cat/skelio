@@ -422,6 +422,14 @@ async def ws_pose(websocket: WebSocket) -> None:
                 elif msg_type == "reset":
                     session.reset_reps()
                     await safe_send_json({"type": "reset_done"})
+                elif msg_type == "lock_target":
+                    nx = float(payload.get("x", 0.5))
+                    ny = float(payload.get("y", 0.5))
+                    session.lock_at_point(nx, ny)
+                    await safe_send_json({"type": "target_locked", "x": nx, "y": ny})
+                elif msg_type == "unlock_target":
+                    session.unlock_target()
+                    await safe_send_json({"type": "target_unlocked"})
                 elif msg_type == "session_start":
                     session.start_session()
                     await safe_send_json({"type": "session_started"})

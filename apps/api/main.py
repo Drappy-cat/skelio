@@ -9,13 +9,14 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import os
 import secrets
 import socket
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -364,6 +365,121 @@ def session_summary() -> Dict[str, Any]:
         }
 
 
+class _WsTargetLocker:
+    """Sticky single-target locker + Tap-to-Lock per koneksi WebSocket untuk server LAN/USB."""
+
+    def __init__(self, grace_sec: float = 2.5) -> None:
+        self.grace_sec = grace_sec
+        self.locked_id: Optional[int] = None
+        self.last_box: Optional[Tuple[float, float, float, float]] = None
+        self.last_seen: float = 0.0
+        self.pending_tap: Optional[Tuple[float, float, float]] = None
+
+    def lock_at(self, nx: float, ny: float) -> None:
+        self.pending_tap = (max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny)), time.time())
+
+    def unlock(self) -> None:
+        self.locked_id = None
+        self.last_box = None
+        self.last_seen = 0.0
+        self.pending_tap = None
+
+    @staticmethod
+    def _person_bbox(p: Dict[str, Any]) -> Tuple[float, float, float, float]:
+        if isinstance(p.get("bbox"), (list, tuple)) and len(p["bbox"]) == 4:
+            b = p["bbox"]
+            return (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+        xs = [float(k[0]) for k in p.get("keypoints", []) if len(k) >= 3 and float(k[2]) >= 0.35]
+        ys = [float(k[1]) for k in p.get("keypoints", []) if len(k) >= 3 and float(k[2]) >= 0.35]
+        if not xs:
+            return (0.0, 0.0, 0.0, 0.0)
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    def filter_telemetry(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        persons = result.get("persons") or []
+        now = time.time()
+        items = [(p, self._person_bbox(p)) for p in persons]
+
+        chosen = None
+        if self.pending_tap is not None:
+            nx, ny, at_sec = self.pending_tap
+            if (now - at_sec) > 1.5:
+                self.pending_tap = None
+            elif items:
+                pad = 0.08
+                best_d = float("inf")
+                for p, b in items:
+                    if (b[0] - pad) <= nx <= (b[2] + pad) and (b[1] - pad) <= ny <= (b[3] + pad):
+                        d = math.hypot(0.5 * (b[0] + b[2]) - nx, 0.5 * (b[1] + b[3]) - ny)
+                        if d < best_d:
+                            best_d = d
+                            chosen = (p, b)
+                if chosen is None:
+                    for p, b in items:
+                        d = math.hypot(0.5 * (b[0] + b[2]) - nx, 0.5 * (b[1] + b[3]) - ny)
+                        if d <= 0.32 and d < best_d:
+                            best_d = d
+                            chosen = (p, b)
+                if chosen is not None:
+                    self.locked_id = int(chosen[0]["track_id"])
+                    self.last_box = chosen[1]
+                    self.last_seen = now
+                    self.pending_tap = None
+
+        if chosen is None and self.locked_id is not None:
+            for p, b in items:
+                if int(p["track_id"]) == self.locked_id:
+                    chosen = (p, b)
+                    self.last_box = b
+                    self.last_seen = now
+                    break
+            if chosen is None and (now - self.last_seen) <= self.grace_sec:
+                if self.last_box is not None and items:
+                    lcx = 0.5 * (self.last_box[0] + self.last_box[2])
+                    lcy = 0.5 * (self.last_box[1] + self.last_box[3])
+                    best_d = 0.18
+                    for p, b in items:
+                        d = math.hypot(0.5 * (b[0] + b[2]) - lcx, 0.5 * (b[1] + b[3]) - lcy)
+                        if d < best_d:
+                            best_d = d
+                            chosen = (p, b)
+                    if chosen is not None:
+                        self.locked_id = int(chosen[0]["track_id"])
+                        self.last_box = chosen[1]
+                        self.last_seen = now
+                if chosen is None:
+                    out = dict(result)
+                    out["persons"] = []
+                    return out
+            elif chosen is None:
+                self.locked_id = None
+                self.last_box = None
+
+        if chosen is None and items:
+            def _score(pair: Tuple[Dict[str, Any], Tuple[float, float, float, float]]) -> float:
+                p, b = pair
+                area = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+                cdist = math.hypot(0.5 * (b[0] + b[2]) - 0.5, 0.5 * (b[1] + b[3]) - 0.5)
+                rep_bonus = 0.5 if int(p.get("rep_count", 0)) > 0 else 0.0
+                return min(1.0, area / 0.35) * 0.5 + max(0.0, 1.0 - cdist / 0.7) * 0.3 + rep_bonus
+
+            chosen = max(items, key=_score)
+            self.locked_id = int(chosen[0]["track_id"])
+            self.last_box = chosen[1]
+            self.last_seen = now
+
+        out = dict(result)
+        if chosen is not None:
+            p_copy = dict(chosen[0])
+            p_copy["rank"] = 1
+            p_copy["locked"] = True
+            p_copy["bbox"] = [round(v, 4) for v in chosen[1]]
+            out["persons"] = [p_copy]
+        else:
+            out["persons"] = []
+        return out
+
+
 @app.websocket("/ws/pose")
 async def ws_pose(websocket: WebSocket) -> None:
     """
@@ -381,6 +497,7 @@ async def ws_pose(websocket: WebSocket) -> None:
         return
 
     await websocket.accept()
+    locker = _WsTargetLocker(grace_sec=2.5)
     with _pipeline_lock:
         pipe = get_pipeline()
         initial_mode = pipe.active_mode
@@ -410,6 +527,7 @@ async def ws_pose(websocket: WebSocket) -> None:
                     client_ts = int.from_bytes(raw_bytes[:8], "little")
                     raw_bytes = raw_bytes[8:]
                 result = await asyncio.to_thread(_infer_jpeg_bytes, raw_bytes)
+                result = locker.filter_telemetry(result)
                 if client_ts is not None:
                     result["ts"] = client_ts
                 await websocket.send_text(json.dumps(result, separators=(",", ":")))
@@ -437,6 +555,14 @@ async def ws_pose(websocket: WebSocket) -> None:
                         _last_rep_recorded.clear()
                         _workout_history.clear()
                     await websocket.send_text(json.dumps({"type": "reset_done"}))
+                elif msg_type == "lock_target":
+                    nx = float(payload.get("x", 0.5))
+                    ny = float(payload.get("y", 0.5))
+                    locker.lock_at(nx, ny)
+                    await websocket.send_text(json.dumps({"type": "target_locked", "x": nx, "y": ny}))
+                elif msg_type == "unlock_target":
+                    locker.unlock()
+                    await websocket.send_text(json.dumps({"type": "target_unlocked"}))
                 elif msg_type == "frame" and payload.get("jpeg_b64"):
                     b64_str = payload["jpeg_b64"]
                     if "," in b64_str:
@@ -449,6 +575,7 @@ async def ws_pose(websocket: WebSocket) -> None:
                         await websocket.send_text(json.dumps({"type": "error", "message": "frame_too_large"}))
                         continue
                     result = await asyncio.to_thread(_infer_jpeg_bytes, jpg)
+                    result = locker.filter_telemetry(result)
                     if "ts" in payload:
                         result["ts"] = payload["ts"]
                     await websocket.send_text(json.dumps(result, separators=(",", ":")))

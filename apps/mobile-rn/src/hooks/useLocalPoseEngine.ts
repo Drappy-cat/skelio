@@ -21,6 +21,8 @@ export interface UseLocalPoseEngineResult {
   processFrameFile: (filePath: string) => Promise<void>;
   setMode: (mode: ExerciseMode) => void;
   resetReps: () => void;
+  lockTarget: (nx: number, ny: number) => void;
+  unlockTarget: () => void;
   refreshCacheInfo: () => Promise<LocalModelCacheInfo | null>;
   syncFromServer: (baseUrl: string, token?: string) => Promise<LocalModelCacheInfo>;
 }
@@ -82,8 +84,8 @@ export function useLocalPoseEngine(enabled: boolean): UseLocalPoseEngineResult {
     }
     busyRef.current = true;
     try {
-      // Kunci ke 1 subjek utama (single-person mode) untuk menekan overhead NMS & tracking
-      const res = await localPoseBridge.inferFile(filePath, 0.35, 0.55, 1);
+      // Deteksi hingga 4 kandidat di belakang layar agar Sticky Target Lock bisa mengunci 1 atlet tanpa lompat
+      const res = await localPoseBridge.inferFile(filePath, 0.35, 0.55, 4);
       const now = Date.now();
       const telemetry =
         res.frameW > 0 && res.frameH > 0
@@ -129,6 +131,14 @@ export function useLocalPoseEngine(enabled: boolean): UseLocalPoseEngineResult {
     );
   }, []);
 
+  const lockTarget = useCallback((nx: number, ny: number) => {
+    pipelineRef.current.lockAtPoint(nx, ny);
+  }, []);
+
+  const unlockTarget = useCallback(() => {
+    pipelineRef.current.unlockTarget();
+  }, []);
+
   const refreshCacheInfo = useCallback(async (): Promise<LocalModelCacheInfo | null> => {
     const info = await localPoseBridge.getCacheInfo();
     if (info) {
@@ -159,6 +169,8 @@ export function useLocalPoseEngine(enabled: boolean): UseLocalPoseEngineResult {
     processFrameFile,
     setMode,
     resetReps,
+    lockTarget,
+    unlockTarget,
     refreshCacheInfo,
     syncFromServer,
   };
