@@ -8,3 +8,8 @@
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
 # Add any project specific keep options here:
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+-keep class id.ac.unesa.skelio.SkelioPoseModule { *; }
+-keep class id.ac.unesa.skelio.SkelioSystemModule { *; }
+

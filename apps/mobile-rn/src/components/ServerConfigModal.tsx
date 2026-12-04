@@ -15,10 +15,15 @@ import {
   classifyServerUrl,
   parseServerInput,
   testServerConnection,
+  wsToHttpBase,
   type ServerTestResult,
   type ServerUrlClass,
 } from '../engine/serverUrl';
-import { useApp } from '../state/AppContext';
+import {
+  localPoseBridge,
+  type LocalModelCacheInfo,
+} from '../engine/localPoseBridge';
+import { useApp, type InferenceMode } from '../state/AppContext';
 import { palette, radius, touch, typeScale } from '../theme/tokens';
 
 interface ServerConfigModalProps {
@@ -86,18 +91,27 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
 }) => {
   const { settings, updateSettings, t } = useApp();
   const en = settings.language === 'en';
+  const [mode, setMode] = useState<InferenceMode>(settings.inferenceMode);
   const [draft, setDraft] = useState(settings.wsUrl);
   const [token, setToken] = useState(settings.apiToken);
   const [testing, setTesting] = useState(false);
+  const [syncingModel, setSyncingModel] = useState(false);
+  const [cacheInfo, setCacheInfo] = useState<LocalModelCacheInfo | null>(null);
+  const [syncMessage, setSyncMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [result, setResult] = useState<ServerTestResult | null>(null);
 
   useEffect(() => {
     if (visible) {
+      setMode(settings.inferenceMode);
       setDraft(settings.wsUrl);
       setToken(settings.apiToken);
       setResult(null);
+      setSyncMessage(null);
+      localPoseBridge.getCacheInfo().then(info => {
+        if (info) setCacheInfo(info);
+      });
     }
-  }, [visible, settings.wsUrl, settings.apiToken]);
+  }, [visible, settings.inferenceMode, settings.wsUrl, settings.apiToken]);
 
   const normalized = useMemo(() => parseServerInput(draft), [draft]);
   const cls = useMemo(() => classifyServerUrl(normalized), [normalized]);
@@ -135,12 +149,52 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
     setTesting(false);
   };
 
-  const save = async () => {
+  const runSyncModel = async () => {
     if (!normalized || cls === 'invalid') {
+      setSyncMessage({
+        ok: false,
+        text: en
+          ? 'Enter a valid server URL first to sync the cached ONNX model.'
+          : 'Masukkan alamat server yang valid terlebih dahulu untuk menyinkronkan cache model ONNX.',
+      });
+      return;
+    }
+    setSyncingModel(true);
+    setSyncMessage(null);
+    try {
+      const httpBase = wsToHttpBase(normalized);
+      const info = await localPoseBridge.syncModelFromServer(httpBase, token.trim());
+      setCacheInfo(info);
+      setSyncMessage({
+        ok: true,
+        text: info.updated
+          ? en
+            ? `Model updated & cached (${(info.sizeBytes / 1048576).toFixed(1)} MB).`
+            : `Model baru diunduh & di-cache (${(info.sizeBytes / 1048576).toFixed(1)} MB).`
+          : en
+          ? 'Cached model is already up to date with server.'
+          : 'Cache model di HP sudah sama dengan versi terbaru di server.',
+      });
+    } catch (err: any) {
+      setSyncMessage({
+        ok: false,
+        text: err?.message ?? (en ? 'Model cache sync failed.' : 'Gagal sinkronisasi cache model.'),
+      });
+    } finally {
+      setSyncingModel(false);
+    }
+  };
+
+  const save = async () => {
+    if (mode === 'server' && (!normalized || cls === 'invalid')) {
       setResult({ ok: false, message: describeClass('invalid', dark, en).hint });
       return;
     }
-    await updateSettings({ wsUrl: normalized, apiToken: token.trim() });
+    await updateSettings({
+      inferenceMode: mode,
+      wsUrl: normalized && cls !== 'invalid' ? normalized : settings.wsUrl,
+      apiToken: token.trim(),
+    });
     onClose();
   };
 
@@ -157,7 +211,117 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
           <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <Text style={[styles.title, { color: c.text }]}>{t('Alamat Server WebSocket')}</Text>
+            <Text style={[styles.title, { color: c.text }]}>
+              {en ? 'Inference Mode & Server' : 'Mode Inferensi & Server'}
+            </Text>
+
+            {/* Pilihan Hybrid: Lokal On-Device vs Server Cloud/LAN */}
+            <View style={styles.modeRow}>
+              <Pressable
+                accessibilityRole="radio"
+                accessibilityState={{ checked: mode === 'local' }}
+                onPress={() => setMode('local')}
+                style={[
+                  styles.modeBtn,
+                  { backgroundColor: c.chip, borderColor: c.border },
+                  mode === 'local' && { borderColor: c.accent, borderWidth: 1.5 },
+                ]}>
+                <Text
+                  style={[
+                    styles.modeBtnTitle,
+                    { color: mode === 'local' ? c.accent : c.text },
+                  ]}>
+                  {en ? 'On-Device (Fast)' : 'Lokal di HP (Cepat)'}
+                </Text>
+                <Text style={[styles.modeBtnSub, { color: c.muted }]}>
+                  {en ? '0ms network lag · Offline' : '0ms lag jaringan · Offline'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="radio"
+                accessibilityState={{ checked: mode === 'server' }}
+                onPress={() => setMode('server')}
+                style={[
+                  styles.modeBtn,
+                  { backgroundColor: c.chip, borderColor: c.border },
+                  mode === 'server' && { borderColor: c.accent, borderWidth: 1.5 },
+                ]}>
+                <Text
+                  style={[
+                    styles.modeBtnTitle,
+                    { color: mode === 'server' ? c.accent : c.text },
+                  ]}>
+                  {en ? 'Server (Cloud/LAN)' : 'Server (Cloud/LAN)'}
+                </Text>
+                <Text style={[styles.modeBtnSub, { color: c.muted }]}>
+                  {en ? 'WebSocket streaming' : 'Streaming WebSocket'}
+                </Text>
+              </Pressable>
+            </View>
+
+            {/* Info Cache Model Lokal & Tombol Sync dari Server */}
+            <View
+              style={[
+                styles.cacheBox,
+                { backgroundColor: c.input, borderColor: c.border },
+              ]}>
+              <Text style={[styles.fieldLabel, { color: c.text, marginBottom: 2 }]}>
+                {en ? 'Local ONNX Model Cache' : 'Cache Model ONNX Lokal'}
+              </Text>
+              <Text style={[styles.cacheMeta, { color: c.muted }]}>
+                {cacheInfo
+                  ? `${cacheInfo.modelName} · ${(cacheInfo.sizeBytes / 1048576).toFixed(1)} MB · ${
+                      cacheInfo.source === 'server'
+                        ? en
+                          ? 'Cached from Server'
+                          : 'Cache dari Server'
+                        : en
+                        ? 'Built-in Cache'
+                        : 'Cache Bawaan'
+                    }${cacheInfo.provider ? ` · ${cacheInfo.provider}` : ''}`
+                  : en
+                  ? 'yolo11n_pose_256.onnx (auto-cached on first run)'
+                  : 'yolo11n_pose_256.onnx (otomatis di-cache saat pertama dibuka)'}
+              </Text>
+              {syncMessage && (
+                <Text
+                  style={[
+                    styles.cacheMeta,
+                    {
+                      marginTop: 4,
+                      color: syncMessage.ok
+                        ? dark
+                          ? palette.goodOnDark
+                          : palette.goodTextLight
+                        : dark
+                        ? palette.warnOnDark
+                        : palette.wine,
+                    },
+                  ]}>
+                  {syncMessage.text}
+                </Text>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                onPress={runSyncModel}
+                disabled={syncingModel}
+                style={[styles.syncBtn, { borderColor: c.border, backgroundColor: c.chip }]}>
+                <Text style={[styles.syncBtnText, { color: c.text }]}>
+                  {syncingModel
+                    ? en
+                      ? 'Syncing model cache...'
+                      : 'Mengunduh cache model...'
+                    : en
+                    ? 'Update Model Cache from Server'
+                    : 'Perbarui Cache Model dari Server'}
+                </Text>
+              </Pressable>
+            </View>
+
+            <Text style={[styles.fieldLabel, { color: c.text, marginTop: 12 }]}>
+              {t('Alamat Server WebSocket')}
+            </Text>
 
             <View style={styles.presetRow}>
               {presets.map(p => (
@@ -299,6 +463,51 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '800',
     marginBottom: 12,
+  },
+  modeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  modeBtn: {
+    flex: 1,
+    minHeight: 54,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    justifyContent: 'center',
+  },
+  modeBtnTitle: {
+    fontSize: typeScale.label,
+    fontWeight: '800',
+  },
+  modeBtnSub: {
+    marginTop: 2,
+    fontSize: 11,
+  },
+  cacheBox: {
+    borderRadius: radius.control,
+    borderWidth: 1,
+    padding: 10,
+    marginBottom: 4,
+  },
+  cacheMeta: {
+    fontSize: typeScale.caption,
+    lineHeight: 16,
+  },
+  syncBtn: {
+    marginTop: 8,
+    minHeight: 40,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  syncBtnText: {
+    fontSize: typeScale.caption,
+    fontWeight: '700',
   },
   presetRow: {
     flexDirection: 'row',

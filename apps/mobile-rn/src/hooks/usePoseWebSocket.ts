@@ -60,6 +60,7 @@ export function usePoseWebSocket(
   wsUrl: string,
   token?: string,
   sessionId?: string,
+  enabled = true,
 ): UsePoseWebSocketResult {
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
   const [activeMode, setActiveMode] = useState<ExerciseMode>('PUSH-UP');
@@ -80,9 +81,13 @@ export function usePoseWebSocket(
 
   const getMaxInFlight = useCallback((): number => {
     const ewma = rttEwmaRef.current;
+    if (ewma >= 280) {
+      // Cloud lintas benua (RTT 280-450ms, mis. HF US/EU): 8 slot -> ~18-20 FPS
+      return 8;
+    }
     if (ewma >= 140) {
-      // Cloud / Hugging Face (RTT ~180-280ms): 4 frame paralel -> 15-20+ FPS mulus
-      return 4;
+      // Cloud regional (RTT 140-280ms): 5 frame paralel -> 18-25 FPS
+      return 5;
     }
     if (ewma >= 60) {
       return 3;
@@ -164,6 +169,20 @@ export function usePoseWebSocket(
   }, []);
 
   useEffect(() => {
+    if (!enabled) {
+      inFlightMapRef.current.clear();
+      pendingFrameRef.current = null;
+      recvTimestampsRef.current = [];
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setStatus('disconnected');
+      setPersons([]);
+      setFps(0);
+      return;
+    }
+
     let closedByUser = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -301,7 +320,7 @@ export function usePoseWebSocket(
         wsRef.current = null;
       }
     };
-  }, [wsUrl, token, sessionId, smoothPersons, flushPending]);
+  }, [enabled, wsUrl, token, sessionId, smoothPersons, flushPending]);
 
   const canSendFrame = useCallback((): boolean => {
     const ws = wsRef.current;

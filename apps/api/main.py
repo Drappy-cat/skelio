@@ -7,6 +7,7 @@ ringan (~400 bytes) ke aplikasi mobile Android (Bare React Native).
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import secrets
@@ -20,6 +21,7 @@ import cv2
 import numpy as np
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -212,6 +214,68 @@ def health(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any
             "ai_fps": round(pipe.ai_fps, 1),
         })
         return base
+
+
+_onnx_model_meta_cache: Optional[Dict[str, Any]] = None
+
+
+def _get_mobile_onnx_meta() -> Dict[str, Any]:
+    global _onnx_model_meta_cache
+    cand_paths = [
+        os.path.join(ROOT_DIR, "models", "yolo11n_pose_256.onnx"),
+        os.path.join(ROOT_DIR, "models", "best_calisthenics_nano.onnx"),
+        os.path.join(ROOT_DIR, "models", "best_calisthenics_pose.onnx"),
+    ]
+    model_path = next((p for p in cand_paths if os.path.exists(p)), "")
+    if not model_path:
+        raise HTTPException(status_code=404, detail="Model ONNX mobile tidak ditemukan di server")
+
+    if _onnx_model_meta_cache is not None and _onnx_model_meta_cache.get("path") == model_path:
+        return _onnx_model_meta_cache
+
+    h = hashlib.sha256()
+    with open(model_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    is_coco = "yolo11n_pose" in os.path.basename(model_path)
+    _onnx_model_meta_cache = {
+        "path": model_path,
+        "model_name": os.path.basename(model_path),
+        "size_bytes": os.path.getsize(model_path),
+        "sha256": h.hexdigest(),
+        "imgsz": 256,
+        "num_kpts": 17 if is_coco else 13,
+    }
+    return _onnx_model_meta_cache
+
+
+@app.get("/api/model/info", dependencies=[Depends(require_token)])
+def model_info() -> Dict[str, Any]:
+    """Metadata model ONNX untuk sinkronisasi cache lokal di aplikasi Android."""
+    meta = _get_mobile_onnx_meta()
+    return {
+        "model_name": meta["model_name"],
+        "size_bytes": meta["size_bytes"],
+        "sha256": meta["sha256"],
+        "imgsz": meta["imgsz"],
+        "num_kpts": meta["num_kpts"],
+        "download_url": "/api/model/download",
+    }
+
+
+@app.get("/api/model/download", dependencies=[Depends(require_token)])
+def model_download() -> FileResponse:
+    """Unduh file model ONNX untuk disimpan di cache internal HP Android."""
+    meta = _get_mobile_onnx_meta()
+    return FileResponse(
+        path=meta["path"],
+        media_type="application/octet-stream",
+        filename=meta["model_name"],
+        headers={
+            "X-Model-SHA256": meta["sha256"],
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
 
 
 @app.post("/api/set_mode", dependencies=[Depends(require_token)])

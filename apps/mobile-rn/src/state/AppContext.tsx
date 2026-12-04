@@ -29,6 +29,7 @@ export type ScreenName =
   | 'about';
 
 export type ExerciseLabel = 'Push-up' | 'Squat' | 'Sit-up' | 'Auto';
+export type InferenceMode = 'local' | 'server';
 
 export interface UserProfile {
   name: string;
@@ -43,6 +44,7 @@ export interface AppSettings {
   language: Language;
   wsUrl: string;
   apiToken: string;
+  inferenceMode: InferenceMode;
 }
 
 export interface SessionRecord {
@@ -95,6 +97,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   language: 'id',
   wsUrl: DEFAULT_WS_URL,
   apiToken: '',
+  inferenceMode: 'local',
 };
 
 export function labelToBackendMode(label: ExerciseLabel): ExerciseMode {

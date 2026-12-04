@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class SkelioSystemPackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-      listOf(SkelioSystemModule(reactContext))
+      listOf(SkelioSystemModule(reactContext), SkelioPoseModule(reactContext))
 
   override fun createViewManagers(
       reactContext: ReactApplicationContext

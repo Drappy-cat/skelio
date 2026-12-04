@@ -20,6 +20,7 @@ import { ServerConfigModal } from '../components/ServerConfigModal';
 import { SkeletonOverlay } from '../components/SkeletonOverlay';
 import { authHeaders, wsToHttpBase } from '../engine/serverUrl';
 import { systemBridge } from '../engine/systemBridge';
+import { useLocalPoseEngine } from '../hooks/useLocalPoseEngine';
 import { usePoseWebSocket } from '../hooks/usePoseWebSocket';
 import {
   backendModeToLabel,
@@ -33,6 +34,7 @@ import { palette, radius, touch, typeScale } from '../theme/tokens';
 const EXERCISE_CHOICES: ExerciseLabel[] = ['Push-up', 'Sit-up', 'Squat', 'Auto'];
 const TARGET_STREAM_WIDTH = 256;
 const JPEG_QUALITY = 45;
+const LOCAL_JPEG_QUALITY = 65;
 
 const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => setTimeout(() => resolve(), ms));
@@ -77,22 +79,33 @@ export const AnalyzeScreen: React.FC = () => {
     `mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
   );
   const rttRef = useRef<number>(0);
+  const frameSlotRef = useRef<number>(0);
   const prevRepRef = useRef<number>(0);
   const prevCleanRef = useRef<number>(0);
   const angleSamplesRef = useRef<number[]>([]);
   const depthSamplesRef = useRef<number[]>([]);
 
-  const {
-    status,
-    activeMode,
-    persons,
-    fps,
-    rttMs,
-    inferMs,
-    queueOrSendFrame,
-    setMode,
-    resetReps,
-  } = usePoseWebSocket(settings.wsUrl, settings.apiToken, sessionIdRef.current);
+  const isLocal = settings.inferenceMode === 'local';
+
+  const localEngine = useLocalPoseEngine(isLocal);
+  const wsEngine = usePoseWebSocket(
+    settings.wsUrl,
+    settings.apiToken,
+    sessionIdRef.current,
+    !isLocal,
+  );
+
+  const activeMode = isLocal ? localEngine.activeMode : wsEngine.activeMode;
+  const persons = isLocal ? localEngine.persons : wsEngine.persons;
+  const fps = isLocal ? localEngine.fps : wsEngine.fps;
+  const inferMs = isLocal ? localEngine.inferMs : wsEngine.inferMs;
+  const rttMs = isLocal ? 0 : wsEngine.rttMs;
+  const status = wsEngine.status;
+  const engineReady = isLocal
+    ? localEngine.status === 'ready'
+    : wsEngine.status === 'connected';
+  const setMode = isLocal ? localEngine.setMode : wsEngine.setMode;
+  const resetReps = isLocal ? localEngine.resetReps : wsEngine.resetReps;
 
   useEffect(() => {
     rttRef.current = rttMs;
@@ -104,12 +117,12 @@ export const AnalyzeScreen: React.FC = () => {
     }
   }, [hasPermission, requestPermission]);
 
-  // Sinkronisasi pilihan olahraga dari Beranda ke server WebSocket begitu terhubung
+  // Sinkronisasi pilihan olahraga dari Beranda ke engine aktif (Lokal atau Server)
   useEffect(() => {
-    if (status === 'connected') {
+    if (engineReady) {
       setMode(labelToBackendMode(selectedExercise));
     }
-  }, [selectedExercise, setMode, status]);
+  }, [engineReady, selectedExercise, setMode]);
 
   // Timer sesi aktif nyata
   useEffect(() => {
@@ -120,14 +133,22 @@ export const AnalyzeScreen: React.FC = () => {
     return () => clearInterval(id);
   }, [sessionRunning]);
 
-  // Pipelined 256px JPEG capture paralel dengan inferensi ONNX server
+  // Capture loop hybrid:
+  // - Mode Lokal (On-Device): resize max(w,h)=256 -> simpan ke cache JPEG ping-pong -> ONNX Runtime Kotlin (0ms network lag)
+  // - Mode Server (Cloud/LAN): resize 256px -> JPEG Q45 -> WebSocket sliding-window pipelining
+  const localFramePath0 = localEngine.cacheInfo?.framePath0 ?? '';
+  const localFramePath1 = localEngine.cacheInfo?.framePath1 ?? '';
+  const processLocalFrame = localEngine.processFrameFile;
+  const queueOrSendWsFrame = wsEngine.queueOrSendFrame;
+
   useEffect(() => {
-    if (!hasPermission || !device || !previewReady || status !== 'connected') {
+    if (!hasPermission || !device || !previewReady || !engineReady) {
       return;
     }
     let cancelled = false;
 
     const loop = async () => {
+      let inflightLocalInfer: Promise<void> | null = null;
       while (!cancelled) {
         if (!cameraRef.current) {
           await sleep(16);
@@ -139,12 +160,43 @@ export const AnalyzeScreen: React.FC = () => {
         try {
           rawImage = await cameraRef.current.takeSnapshot();
           if (cancelled) break;
-          const scale = TARGET_STREAM_WIDTH / Math.max(1, rawImage.width);
-          const targetH = Math.max(144, Math.round(rawImage.height * scale));
-          resizedImage = await rawImage.resizeAsync(TARGET_STREAM_WIDTH, targetH);
-          const encoded = await resizedImage.toEncodedImageDataAsync('jpg', JPEG_QUALITY);
-          if (!cancelled) {
-            queueOrSendFrame(encoded.buffer);
+
+          if (isLocal && localFramePath0) {
+            const maxDim = Math.max(1, rawImage.width, rawImage.height);
+            const scale = TARGET_STREAM_WIDTH / maxDim;
+            const targetW = Math.max(96, Math.round(rawImage.width * scale));
+            const targetH = Math.max(96, Math.round(rawImage.height * scale));
+            resizedImage = await rawImage.resizeAsync(targetW, targetH);
+            const slot = frameSlotRef.current;
+            frameSlotRef.current = slot === 0 ? 1 : 0;
+            const targetPath = slot === 0 || !localFramePath1 ? localFramePath0 : localFramePath1;
+            await resizedImage.saveToFileAsync(targetPath, 'jpg', LOCAL_JPEG_QUALITY);
+
+            // Bebaskan memori native kamera segera sebelum menunggu inferensi slot sebelumnya
+            try {
+              resizedImage.dispose();
+            } catch {}
+            resizedImage = null;
+            try {
+              rawImage.dispose();
+            } catch {}
+            rawImage = null;
+
+            // Double-buffered pipelining: capture N+1 berjalan paralel dengan inferensi N
+            if (inflightLocalInfer) {
+              await inflightLocalInfer;
+            }
+            if (!cancelled) {
+              inflightLocalInfer = processLocalFrame(targetPath).catch(() => {});
+            }
+          } else {
+            const scale = TARGET_STREAM_WIDTH / Math.max(1, rawImage.width);
+            const targetH = Math.max(144, Math.round(rawImage.height * scale));
+            resizedImage = await rawImage.resizeAsync(TARGET_STREAM_WIDTH, targetH);
+            const encoded = await resizedImage.toEncodedImageDataAsync('jpg', JPEG_QUALITY);
+            if (!cancelled) {
+              queueOrSendWsFrame(encoded.buffer);
+            }
           }
         } catch {
           await sleep(16);
@@ -156,10 +208,18 @@ export const AnalyzeScreen: React.FC = () => {
             rawImage?.dispose();
           } catch {}
         }
-        // Pacing adaptif: ~19 FPS pada cloud/HF (hemat upload 4G & 2 vCPU), penuh pada LAN/USB
-        const minIntervalMs = rttRef.current >= 90 ? 52 : 16;
-        const waitMs = Math.max(4, minIntervalMs - (Date.now() - frameStart));
-        await sleep(waitMs);
+
+        if (!isLocal) {
+          // Mode server: pacing adaptif (~20-22 FPS pada cloud/HF, penuh pada LAN/USB)
+          const minIntervalMs = rttRef.current >= 90 ? 45 : 16;
+          const waitMs = Math.max(4, minIntervalMs - (Date.now() - frameStart));
+          await sleep(waitMs);
+        }
+      }
+      if (inflightLocalInfer) {
+        try {
+          await inflightLocalInfer;
+        } catch {}
       }
     };
 
@@ -167,7 +227,17 @@ export const AnalyzeScreen: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [device, hasPermission, previewReady, queueOrSendFrame, status]);
+  }, [
+    device,
+    engineReady,
+    hasPermission,
+    isLocal,
+    localFramePath0,
+    localFramePath1,
+    previewReady,
+    processLocalFrame,
+    queueOrSendWsFrame,
+  ]);
 
   const primary = persons[0];
   const repCount = primary?.rep_count ?? 0;
@@ -250,7 +320,7 @@ export const AnalyzeScreen: React.FC = () => {
       handleReset();
       setElapsedSec(0);
       setSessionRunning(true);
-      if (httpBase) {
+      if (!isLocal && httpBase) {
         fetch(`${httpBase}/api/session_start`, { method: 'POST', headers }).catch(() => {});
       }
       if (settings.voiceFeedback) {
@@ -262,7 +332,7 @@ export const AnalyzeScreen: React.FC = () => {
       return;
     }
 
-    // Selesai sesi: ambil rekap server (atau kalkulasi nyata lokal jika jaringan lambat)
+    // Selesai sesi: ambil rekap server saat mode Server, atau langsung kalkulasi lokal
     setSessionRunning(false);
     let finalReps = repCount;
     let finalClean = cleanReps;
@@ -270,7 +340,7 @@ export const AnalyzeScreen: React.FC = () => {
     let finalScore = 0;
     let finalAcc = 0;
 
-    if (httpBase) {
+    if (!isLocal && httpBase) {
       try {
         await fetch(`${httpBase}/api/session_stop`, { method: 'POST', headers });
         const res = await fetch(`${httpBase}/api/session_summary`, { headers });
@@ -459,29 +529,34 @@ export const AnalyzeScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* State Overlay saat Server AI belum terhubung */}
-      {hasPermission && device && status !== 'connected' && (
-        <View style={styles.disconnectBanner}>
-          <View style={styles.disconnectCopy}>
-            <Text style={styles.disconnectTitle}>
-              {status === 'connecting'
-                ? `${t('MENGHUBUNGKAN')}...`
-                : status === 'unauthorized'
-                ? t('PIN/token server ditolak')
-                : t('Belum terhubung ke Server Pose')}
-            </Text>
-            <Text numberOfLines={2} style={styles.disconnectSub}>
-              {settings.wsUrl}
-            </Text>
+      {/* State Overlay saat Mode Server belum terhubung atau Mode Lokal gagal memuat */}
+      {hasPermission &&
+        device &&
+        ((!isLocal && status !== 'connected') ||
+          (isLocal && localEngine.status === 'error')) && (
+          <View style={styles.disconnectBanner}>
+            <View style={styles.disconnectCopy}>
+              <Text style={styles.disconnectTitle}>
+                {isLocal
+                  ? t('Gagal memuat model lokal')
+                  : status === 'connecting'
+                  ? `${t('MENGHUBUNGKAN')}...`
+                  : status === 'unauthorized'
+                  ? t('PIN/token server ditolak')
+                  : t('Belum terhubung ke Server Pose')}
+              </Text>
+              <Text numberOfLines={2} style={styles.disconnectSub}>
+                {isLocal ? localEngine.errorMessage ?? '' : settings.wsUrl}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setServerModalVisible(true)}
+              style={styles.disconnectBtn}>
+              <Text style={styles.disconnectBtnText}>{t('Atur Engine')}</Text>
+            </Pressable>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setServerModalVisible(true)}
-            style={styles.disconnectBtn}>
-            <Text style={styles.disconnectBtnText}>{t('Atur Server IP')}</Text>
-          </Pressable>
-        </View>
-      )}
+        )}
     </View>
   );
 
@@ -490,7 +565,7 @@ export const AnalyzeScreen: React.FC = () => {
       style={isLandscape ? styles.sidePanelLandscape : styles.panelPortrait}
       contentContainerStyle={styles.panelInner}
       showsVerticalScrollIndicator={false}>
-      {/* Bar Utilitas Kamera, Skeleton, & Server IP (Semua >= 44dp) */}
+      {/* Bar Utilitas Kamera, Skeleton, Mode Lokal/Server & Konfigurasi (Semua >= 44dp) */}
       <View style={styles.toolbarRow}>
         <Pressable
           accessibilityRole="button"
@@ -513,6 +588,21 @@ export const AnalyzeScreen: React.FC = () => {
               showSkeleton && { color: palette.wineOnDark },
             ]}>
             {t(showSkeleton ? 'Skeleton ON' : 'Skeleton OFF')}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() =>
+            updateSettings({ inferenceMode: isLocal ? 'server' : 'local' })
+          }
+          style={[styles.toolBtn, isLocal && styles.toolBtnActive]}>
+          <Text
+            style={[
+              styles.toolBtnText,
+              isLocal && { color: palette.wineOnDark },
+            ]}>
+            {t(isLocal ? 'Lokal (HP)' : 'Server')}
           </Text>
         </Pressable>
 
@@ -623,12 +713,37 @@ export const AnalyzeScreen: React.FC = () => {
     </ScrollView>
   );
 
-  const statusBadgeColor =
-    status === 'connected'
+  const statusBadgeColor = isLocal
+    ? localEngine.status === 'ready'
       ? palette.goodOnDark
-      : status === 'connecting'
+      : localEngine.status === 'loading'
       ? palette.warnOnDark
-      : palette.dangerOnDark;
+      : palette.dangerOnDark
+    : status === 'connected'
+    ? palette.goodOnDark
+    : status === 'connecting'
+    ? palette.warnOnDark
+    : palette.dangerOnDark;
+
+  const localProviderTag = localEngine.cacheInfo?.provider
+    ? `LOKAL ${localEngine.cacheInfo.provider}`
+    : 'LOKAL';
+
+  const statusBadgeText = isLocal
+    ? localEngine.status === 'ready'
+      ? `${localProviderTag} · AI ${inferMs}ms · ${fps.toFixed(1)} FPS`
+      : localEngine.status === 'loading'
+      ? t('MEMUAT MODEL')
+      : t('ERROR LOKAL')
+    : status === 'connected'
+    ? `${rttMs}ms (AI ${inferMs}ms) · ${fps.toFixed(1)} FPS`
+    : t(
+        status === 'connecting'
+          ? 'MENGHUBUNGKAN'
+          : status === 'unauthorized'
+          ? 'TOKEN DITOLAK'
+          : 'TERPUTUS',
+      );
 
   return (
     <AppShell
@@ -642,17 +757,7 @@ export const AnalyzeScreen: React.FC = () => {
           <View style={[styles.liveDot, { backgroundColor: statusBadgeColor }]} />
           <Text style={styles.camHeaderTitle}>{t('ANALISIS REAL-TIME')}</Text>
           <View style={styles.perfBadge}>
-            <Text style={styles.perfBadgeText}>
-              {status === 'connected'
-                ? `${rttMs}ms (AI ${inferMs}ms) · ${fps.toFixed(1)} FPS`
-                : t(
-                    status === 'connecting'
-                      ? 'MENGHUBUNGKAN'
-                      : status === 'unauthorized'
-                      ? 'TOKEN DITOLAK'
-                      : 'TERPUTUS',
-                  )}
-            </Text>
+            <Text style={styles.perfBadgeText}>{statusBadgeText}</Text>
           </View>
         </View>
 
@@ -962,10 +1067,12 @@ const styles = StyleSheet.create({
   },
   toolbarRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
   toolBtn: {
-    flex: 1,
+    flexGrow: 1,
+    minWidth: '46%',
     minHeight: touch.minTarget,
     paddingHorizontal: 8,
     borderRadius: radius.control,

@@ -9,6 +9,7 @@ SKELIO Hugging Face Spaces Multi-User Pose API (Zero-PyTorch, 2 vCPU Optimized).
 import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import secrets
@@ -19,6 +20,7 @@ import cv2
 import numpy as np
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from .onnx_engine import OnnxPoseEngine
@@ -54,6 +56,7 @@ app.add_middleware(
 # Thread pool terbatasi agar 2 vCPU tidak mengalami thread thrashing saat banyak klien aktif
 _infer_executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_INFER, thread_name_prefix="skelio-ort")
 _engine: Optional[OnnxPoseEngine] = None
+_model_meta_cache: Optional[Dict[str, Any]] = None
 _active_ws_count = 0
 _total_frames_processed = 0
 _last_global_ai_fps = 0.0
@@ -73,12 +76,13 @@ def _resolve_model_path() -> str:
     if explicit and os.path.exists(explicit):
         return explicit
 
-    tier = os.environ.get("SKELIO_MODEL_TIER", "nano").strip().lower()
-    fname_order = (
-        ["best_calisthenics_pose.onnx", "best_calisthenics_nano.onnx"]
-        if tier == "medium"
-        else ["best_calisthenics_nano.onnx", "best_calisthenics_pose.onnx"]
-    )
+    tier = os.environ.get("SKELIO_MODEL_TIER", "coco").strip().lower()
+    if tier == "medium":
+        fname_order = ["best_calisthenics_pose.onnx", "yolo11n_pose_256.onnx", "best_calisthenics_nano.onnx"]
+    elif tier == "calisthenics":
+        fname_order = ["best_calisthenics_nano.onnx", "yolo11n_pose_256.onnx", "best_calisthenics_pose.onnx"]
+    else:
+        fname_order = ["yolo11n_pose_256.onnx", "best_calisthenics_nano.onnx", "best_calisthenics_pose.onnx"]
     search_dirs = [
         os.path.join(SPACE_ROOT, "models"),
         REPO_MODELS_FALLBACK,
@@ -103,6 +107,27 @@ def get_engine() -> OnnxPoseEngine:
             conf_thresh=float(os.environ.get("SKELIO_CONF", "0.35")),
         )
     return _engine
+
+
+def _get_model_cache_meta() -> Dict[str, Any]:
+    global _model_meta_cache
+    engine = get_engine()
+    if _model_meta_cache is not None and _model_meta_cache.get("path") == engine.model_path:
+        return _model_meta_cache
+
+    h = hashlib.sha256()
+    with open(engine.model_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    _model_meta_cache = {
+        "path": engine.model_path,
+        "model_name": engine.model_name,
+        "size_bytes": os.path.getsize(engine.model_path),
+        "sha256": h.hexdigest(),
+        "imgsz": engine.imgsz,
+        "num_kpts": engine.num_kpts,
+    }
+    return _model_meta_cache
 
 
 def _configured_token() -> str:
@@ -216,6 +241,35 @@ def health(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any
         "infer_ms": round(_last_global_infer_ms, 2),
     })
     return payload
+
+
+@app.get("/api/model/info", dependencies=[Depends(require_token)])
+def model_info() -> Dict[str, Any]:
+    """Metadata model ONNX untuk sinkronisasi cache lokal di aplikasi Android."""
+    meta = _get_model_cache_meta()
+    return {
+        "model_name": meta["model_name"],
+        "size_bytes": meta["size_bytes"],
+        "sha256": meta["sha256"],
+        "imgsz": meta["imgsz"],
+        "num_kpts": meta["num_kpts"],
+        "download_url": "/api/model/download",
+    }
+
+
+@app.get("/api/model/download", dependencies=[Depends(require_token)])
+def model_download() -> FileResponse:
+    """Unduh file model ONNX untuk disimpan di cache internal HP Android."""
+    meta = _get_model_cache_meta()
+    return FileResponse(
+        path=meta["path"],
+        media_type="application/octet-stream",
+        filename=meta["model_name"],
+        headers={
+            "X-Model-SHA256": meta["sha256"],
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
 
 
 @app.post("/api/set_mode", dependencies=[Depends(require_token)])
