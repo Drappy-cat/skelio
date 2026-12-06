@@ -1,11 +1,20 @@
 import { NativeModules, Vibration } from 'react-native';
 
+export interface SystemInsets {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
 interface SkelioSystemNative {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<boolean>;
   removeItem(key: string): Promise<boolean>;
   speak(text: string, langCode: string): void;
   stopSpeaking(): void;
+  getSystemInsets?(): Promise<SystemInsets>;
+  setSystemBarAppearance?(darkIcons: boolean): void;
 }
 
 const nativeSystem: SkelioSystemNative | undefined = NativeModules.SkelioSystem;
@@ -61,5 +70,24 @@ export const systemBridge = {
     try {
       Vibration.vibrate(isClean ? 45 : [0, 40, 60, 40]);
     } catch {}
+  },
+
+  async getSystemInsets(): Promise<SystemInsets | null> {
+    if (nativeSystem?.getSystemInsets) {
+      try {
+        return await nativeSystem.getSystemInsets();
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  },
+
+  setSystemBarAppearance(darkIcons: boolean): void {
+    if (nativeSystem?.setSystemBarAppearance) {
+      try {
+        nativeSystem.setSystemBarAppearance(darkIcons);
+      } catch {}
+    }
   },
 };

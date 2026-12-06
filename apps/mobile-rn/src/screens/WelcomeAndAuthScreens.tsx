@@ -15,13 +15,19 @@ import heroImg from '../assets/pushup_hero.jpg';
 import logoImg from '../assets/skelio_logo.png';
 import { AppIcon } from '../components/AppIcon';
 import { DetailShell } from '../components/AppShell';
+import { systemBridge } from '../engine/systemBridge';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import { useSystemInsets } from '../hooks/useSystemInsets';
 import { useApp } from '../state/AppContext';
 import { palette, radius, touch, typeScale } from '../theme/tokens';
 
 export const WelcomeScreen: React.FC = () => {
   const { go, continueAsGuest, t } = useApp();
-  const topInset = Platform.OS === 'android' ? StatusBar.currentHeight ?? 0 : 0;
+  const insets = useSystemInsets();
+
+  useEffect(() => {
+    systemBridge.setSystemBarAppearance(false);
+  }, []);
 
   return (
     <View style={styles.welcomeRoot}>
@@ -37,7 +43,7 @@ export const WelcomeScreen: React.FC = () => {
         <View style={styles.heroScrimTop} />
         <View style={styles.heroScrimBottom} />
 
-        <View style={[styles.welcomeTopBar, { top: Math.max(18, topInset + 8) }]}>
+        <View style={[styles.welcomeTopBar, { top: Math.max(18, insets.top + 8) }]}>
           <Image source={logoImg} style={styles.logoBadge} />
           <View style={styles.institutionChip}>
             <Text style={styles.institutionText}>{t('UNESA · KELOMPOK 11 BIG DATA')}</Text>
@@ -45,7 +51,7 @@ export const WelcomeScreen: React.FC = () => {
         </View>
       </View>
 
-      <View style={styles.welcomePanel}>
+      <View style={[styles.welcomePanel, { paddingBottom: Math.max(24, insets.bottom + 12) }]}>
         <Text style={styles.welcomeTitle}>
           {t('Setiap repetisi,')}
           {'\n'}
@@ -95,9 +101,13 @@ export const WelcomeScreen: React.FC = () => {
 export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) => {
   const { go, profile, signIn, t } = useApp();
   const isLogin = mode === 'login';
-  const topInset = Platform.OS === 'android' ? StatusBar.currentHeight ?? 0 : 0;
+  const insets = useSystemInsets();
   const keyboardHeight = useKeyboardHeight();
   const isKeyboardOpen = keyboardHeight > 0;
+
+  useEffect(() => {
+    systemBridge.setSystemBarAppearance(true);
+  }, []);
 
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const emailInputRef = useRef<ComponentRef<typeof TextInput>>(null);
@@ -168,7 +178,12 @@ export const AuthScreen: React.FC<{ mode: 'login' | 'register' }> = ({ mode }) =
     <View
       style={[
         styles.authRoot,
-        { paddingTop: topInset, paddingBottom: keyboardHeight },
+        {
+          paddingTop: insets.top,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+          paddingBottom: Math.max(insets.bottom, keyboardHeight),
+        },
       ]}>
       <StatusBar barStyle="dark-content" />
       <ScrollView
