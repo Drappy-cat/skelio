@@ -1,12 +1,18 @@
 package id.ac.unesa.skelio
 
 import android.content.Context
+import android.os.Build
 import android.speech.tts.TextToSpeech
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.util.Locale
+import kotlin.math.ceil
 
 class SkelioSystemModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext), TextToSpeech.OnInitListener {
@@ -97,6 +103,63 @@ class SkelioSystemModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun stopSpeaking() {
     tts?.stop()
+  }
+
+  private fun readDimenDp(name: String): Double {
+    val res = reactContext.resources
+    val id = res.getIdentifier(name, "dimen", "android")
+    if (id <= 0) return 0.0
+    val px = res.getDimensionPixelSize(id)
+    val density = res.displayMetrics.density.coerceAtLeast(1f)
+    return ceil(px / density).toDouble()
+  }
+
+  @ReactMethod
+  fun getSystemInsets(promise: Promise) {
+    reactContext.runOnUiQueueThread {
+      try {
+        val density = reactContext.resources.displayMetrics.density.coerceAtLeast(1f)
+        val activity = reactContext.currentActivity
+        val decorView = activity?.window?.decorView
+        val rootInsets = if (decorView != null) ViewCompat.getRootWindowInsets(decorView) else null
+
+        val map = Arguments.createMap()
+        if (rootInsets != null) {
+          val bars =
+              rootInsets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+              )
+          map.putDouble("top", ceil(bars.top / density).toDouble())
+          map.putDouble("bottom", ceil(bars.bottom / density).toDouble())
+          map.putDouble("left", ceil(bars.left / density).toDouble())
+          map.putDouble("right", ceil(bars.right / density).toDouble())
+        } else {
+          map.putDouble("top", readDimenDp("status_bar_height"))
+          map.putDouble("bottom", readDimenDp("navigation_bar_height"))
+          map.putDouble("left", 0.0)
+          map.putDouble("right", 0.0)
+        }
+        promise.resolve(map)
+      } catch (e: Exception) {
+        promise.reject("ERR_INSETS", e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun setSystemBarAppearance(darkIcons: Boolean) {
+    reactContext.runOnUiQueueThread {
+      try {
+        val window = reactContext.currentActivity?.window ?: return@runOnUiQueueThread
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          window.isNavigationBarContrastEnforced = false
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = darkIcons
+        controller.isAppearanceLightNavigationBars = darkIcons
+      } catch (_: Exception) {
+      }
+    }
   }
 
   override fun invalidate() {

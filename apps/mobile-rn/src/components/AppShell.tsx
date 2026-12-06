@@ -1,6 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
-  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -9,7 +8,9 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { systemBridge } from '../engine/systemBridge';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import { useSystemInsets } from '../hooks/useSystemInsets';
 import { useApp, type ScreenName } from '../state/AppContext';
 import { palette, touch, typeScale } from '../theme/tokens';
 import { AppIcon, type IconName } from './AppIcon';
@@ -39,13 +40,23 @@ export const AppShell: React.FC<AppShellProps> = ({
   const { go, t } = useApp();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
-  const topInset = !isLandscape && Platform.OS === 'android' ? StatusBar.currentHeight ?? 0 : 0;
+  const insets = useSystemInsets();
+
+  useEffect(() => {
+    systemBridge.setSystemBarAppearance(!dark);
+  }, [dark]);
 
   return (
     <View
       style={[
         styles.root,
-        { backgroundColor: dark ? palette.camBg : palette.paper, paddingTop: topInset },
+        {
+          backgroundColor: dark ? palette.camBg : palette.paper,
+          paddingTop: insets.top,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+          paddingBottom: hideBottomNav ? insets.bottom : 0,
+        },
       ]}>
       <StatusBar
         barStyle={dark ? 'light-content' : 'dark-content'}
@@ -72,6 +83,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           style={[
             styles.bottomNav,
             dark ? styles.bottomNavDark : styles.bottomNavLight,
+            { paddingBottom: insets.bottom },
           ]}>
           {NAV_ITEMS.map(item => {
             const active = current === item.screen;
@@ -129,8 +141,12 @@ export const DetailShell: React.FC<DetailShellProps> = ({
   const { t } = useApp();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
-  const topInset = !isLandscape && Platform.OS === 'android' ? StatusBar.currentHeight ?? 0 : 0;
+  const insets = useSystemInsets();
   const keyboardHeight = useKeyboardHeight();
+
+  useEffect(() => {
+    systemBridge.setSystemBarAppearance(true);
+  }, []);
 
   return (
     <View
@@ -138,8 +154,10 @@ export const DetailShell: React.FC<DetailShellProps> = ({
         styles.root,
         {
           backgroundColor: palette.paper,
-          paddingTop: topInset,
-          paddingBottom: keyboardHeight,
+          paddingTop: insets.top,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+          paddingBottom: Math.max(insets.bottom, keyboardHeight),
         },
       ]}>
       <StatusBar barStyle="dark-content" />

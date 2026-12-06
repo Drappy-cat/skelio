@@ -23,6 +23,7 @@ import {
   localPoseBridge,
   type LocalModelCacheInfo,
 } from '../engine/localPoseBridge';
+import { useSystemInsets } from '../hooks/useSystemInsets';
 import { useApp, type InferenceMode } from '../state/AppContext';
 import { palette, radius, touch, typeScale } from '../theme/tokens';
 
@@ -90,6 +91,7 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
   dark = false,
 }) => {
   const { settings, updateSettings, t } = useApp();
+  const insets = useSystemInsets();
   const en = settings.language === 'en';
   const [mode, setMode] = useState<InferenceMode>(settings.inferenceMode);
   const [draft, setDraft] = useState(settings.wsUrl);
@@ -207,7 +209,15 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <KeyboardAvoidingView
-        style={styles.backdrop}
+        style={[
+          styles.backdrop,
+          {
+            paddingTop: Math.max(18, insets.top + 12),
+            paddingBottom: Math.max(18, insets.bottom + 12),
+            paddingLeft: Math.max(18, insets.left + 12),
+            paddingRight: Math.max(18, insets.right + 12),
+          },
+        ]}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
           <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>

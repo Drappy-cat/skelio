@@ -95,8 +95,8 @@ android {
         applicationId "id.ac.unesa.skelio"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
-        versionName "4.4.0"
+        versionCode 6
+        versionName "4.4.1"
         externalNativeBuild {
             cmake {
                 arguments "-DCMAKE_OBJECT_PATH_MAX=180"
