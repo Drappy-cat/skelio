@@ -60,6 +60,7 @@ export interface SessionRecord {
   accuracy: number;
   avgAngle: number;
   feedback: string;
+  isDummy?: boolean;
 }
 
 export interface ComputedStats {
@@ -82,7 +83,179 @@ const STORAGE_KEYS = {
   profile: 'skelio_profile_v4',
   sessions: 'skelio_sessions_v4',
   settings: 'skelio_settings_v4',
+  dummySeeded: 'skelio_dummy_seeded_v4',
 } as const;
+
+const MONTHS_ID = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+function formatDateLabelShort(ms: number): string {
+  const d = new Date(ms);
+  const hh = d.getHours().toString().padStart(2, '0');
+  const mm = d.getMinutes().toString().padStart(2, '0');
+  return `${d.getDate()} ${MONTHS_ID[d.getMonth()]}, ${hh}:${mm}`;
+}
+
+function formatDur(sec: number): string {
+  const m = Math.floor(sec / 60)
+    .toString()
+    .padStart(2, '0');
+  const s = (sec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+export function createDummyReportSessions(nowMs = Date.now()): SessionRecord[] {
+  const specs: Array<{
+    daysAgo: number;
+    hour: number;
+    minute: number;
+    type: ExerciseLabel;
+    repCount: number;
+    cleanReps: number;
+    durationSec: number;
+    avgAngle: number;
+    score: number;
+    feedback: string;
+  }> = [
+    {
+      daysAgo: 0,
+      hour: 7,
+      minute: 15,
+      type: 'Push-up',
+      repCount: 22,
+      cleanReps: 20,
+      durationSec: 74,
+      avgAngle: 94,
+      score: 92,
+      feedback: 'Kedalaman tekukan siku konsisten (< 95°) dengan keselarasan bahu-pinggul terjaga.',
+    },
+    {
+      daysAgo: 1,
+      hour: 16,
+      minute: 40,
+      type: 'Squat',
+      repCount: 20,
+      cleanReps: 19,
+      durationSec: 82,
+      avgAngle: 91,
+      score: 94,
+      feedback: 'Postur dada tegak (> 65°) dan kedalaman lutut mencapai batas penuh di tiap repetisi.',
+    },
+    {
+      daysAgo: 2,
+      hour: 17,
+      minute: 10,
+      type: 'Sit-up',
+      repCount: 25,
+      cleanReps: 24,
+      durationSec: 68,
+      avgAngle: 58,
+      score: 95,
+      feedback: 'Kontraksi inti penuh (< 65°) dan transisi turun-naik stabil tanpa hentakan.',
+    },
+    {
+      daysAgo: 3,
+      hour: 8,
+      minute: 5,
+      type: 'Push-up',
+      repCount: 18,
+      cleanReps: 14,
+      durationSec: 65,
+      avgAngle: 102,
+      score: 79,
+      feedback: 'Beberapa repetisi akhir mengalami penurunan pinggul; pertahankan pengencangan otot inti.',
+    },
+    {
+      daysAgo: 4,
+      hour: 18,
+      minute: 20,
+      type: 'Squat',
+      repCount: 16,
+      cleanReps: 15,
+      durationSec: 62,
+      avgAngle: 93,
+      score: 91,
+      feedback: 'Keseimbangan panggul dan sudut lutut terjaga baik sepanjang set latihan.',
+    },
+    {
+      daysAgo: 6,
+      hour: 7,
+      minute: 45,
+      type: 'Push-up',
+      repCount: 15,
+      cleanReps: 12,
+      durationSec: 55,
+      avgAngle: 104,
+      score: 80,
+      feedback: 'Tempo gerakan baik; pastikan siku turun di bawah 90° sebelum mendorong naik.',
+    },
+    {
+      daysAgo: 9,
+      hour: 16,
+      minute: 30,
+      type: 'Sit-up',
+      repCount: 20,
+      cleanReps: 18,
+      durationSec: 58,
+      avgAngle: 61,
+      score: 89,
+      feedback: 'Kontraksi otot inti stabil sepanjang set; pertahankan kontrol saat turun ke matras.',
+    },
+    {
+      daysAgo: 12,
+      hour: 17,
+      minute: 50,
+      type: 'Squat',
+      repCount: 15,
+      cleanReps: 11,
+      durationSec: 60,
+      avgAngle: 99,
+      score: 76,
+      feedback: 'Punggung sempat sedikit membungkuk di repetisi akhir; jaga pandangan lurus ke depan.',
+    },
+  ];
+
+  const baseDate = new Date(nowMs);
+  return specs.map((item, idx) => {
+    const d = new Date(
+      baseDate.getFullYear(),
+      baseDate.getMonth(),
+      baseDate.getDate() - item.daysAgo,
+      item.hour,
+      item.minute,
+      0,
+    );
+    const ts = Math.min(nowMs - (idx + 1) * 60_000, d.getTime());
+    const accuracy = Math.round((item.cleanReps / Math.max(1, item.repCount)) * 100);
+    return {
+      id: `dummy-${idx + 1}-${ts}`,
+      timestampMs: ts,
+      type: item.type,
+      dateLabel: formatDateLabelShort(ts),
+      repCount: item.repCount,
+      cleanReps: item.cleanReps,
+      score: item.score,
+      durationSec: item.durationSec,
+      durationFormatted: formatDur(item.durationSec),
+      accuracy,
+      avgAngle: item.avgAngle,
+      feedback: item.feedback,
+      isDummy: true,
+    };
+  });
+}
 
 const DEFAULT_PROFILE: UserProfile = {
   name: 'Atlet SKELIO',
@@ -206,6 +379,7 @@ interface AppContextValue {
   profile: UserProfile;
   settings: AppSettings;
   sessions: SessionRecord[];
+  dummyCount: number;
   selectedSession: SessionRecord | null;
   selectedExercise: ExerciseLabel;
   stats: ComputedStats;
@@ -219,6 +393,9 @@ interface AppContextValue {
   updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   saveSession: (record: SessionRecord) => Promise<void>;
+  deleteSession: (id: string) => Promise<void>;
+  clearDummySessions: () => Promise<void>;
+  restoreDummySessions: () => Promise<void>;
   openSession: (record: SessionRecord) => void;
   clearSessions: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -241,10 +418,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let mounted = true;
     (async () => {
       try {
-        const [rawProf, rawSess, rawSett] = await Promise.all([
+        const [rawProf, rawSess, rawSett, rawSeeded] = await Promise.all([
           systemBridge.getItem(STORAGE_KEYS.profile),
           systemBridge.getItem(STORAGE_KEYS.sessions),
           systemBridge.getItem(STORAGE_KEYS.settings),
+          systemBridge.getItem(STORAGE_KEYS.dummySeeded),
         ]);
         if (!mounted) return;
 
@@ -255,14 +433,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setScreen('home');
           }
         }
+        let initialSessions: SessionRecord[] = [];
         if (rawSess) {
           const parsedSess = JSON.parse(rawSess) as SessionRecord[];
           if (Array.isArray(parsedSess)) {
-            setSessions(parsedSess);
-            if (parsedSess.length > 0) {
-              setSelectedSession(parsedSess[0]);
-            }
+            initialSessions = parsedSess;
           }
+        }
+        if (initialSessions.length === 0 && !rawSeeded) {
+          initialSessions = createDummyReportSessions();
+          await Promise.all([
+            systemBridge.setItem(STORAGE_KEYS.sessions, JSON.stringify(initialSessions)),
+            systemBridge.setItem(STORAGE_KEYS.dummySeeded, '1'),
+          ]);
+        }
+        setSessions(initialSessions);
+        if (initialSessions.length > 0) {
+          setSelectedSession(initialSessions[0]);
         }
         if (rawSett) {
           const parsedSett = JSON.parse(rawSett) as Partial<AppSettings>;
@@ -377,10 +564,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [go],
   );
 
+  const deleteSession = useCallback(async (id: string) => {
+    setSessions(prev => {
+      const next = prev.filter(s => s.id !== id);
+      systemBridge.setItem(STORAGE_KEYS.sessions, JSON.stringify(next));
+      return next;
+    });
+    setSelectedSession(prev => (prev?.id === id ? null : prev));
+    await systemBridge.setItem(STORAGE_KEYS.dummySeeded, '1');
+  }, []);
+
+  const clearDummySessions = useCallback(async () => {
+    setSessions(prev => {
+      const next = prev.filter(s => !s.isDummy);
+      systemBridge.setItem(STORAGE_KEYS.sessions, JSON.stringify(next));
+      return next;
+    });
+    setSelectedSession(prev => (prev?.isDummy ? null : prev));
+    await systemBridge.setItem(STORAGE_KEYS.dummySeeded, '1');
+  }, []);
+
+  const restoreDummySessions = useCallback(async () => {
+    const dummies = createDummyReportSessions();
+    setSessions(prev => {
+      const reals = prev.filter(s => !s.isDummy);
+      const merged = [...reals, ...dummies].sort((a, b) => b.timestampMs - a.timestampMs);
+      systemBridge.setItem(STORAGE_KEYS.sessions, JSON.stringify(merged));
+      return merged;
+    });
+    await systemBridge.setItem(STORAGE_KEYS.dummySeeded, '1');
+  }, []);
+
   const clearSessions = useCallback(async () => {
     setSessions([]);
     setSelectedSession(null);
-    await systemBridge.removeItem(STORAGE_KEYS.sessions);
+    await Promise.all([
+      systemBridge.removeItem(STORAGE_KEYS.sessions),
+      systemBridge.setItem(STORAGE_KEYS.dummySeeded, '1'),
+    ]);
   }, []);
 
   const signOut = useCallback(async () => {
@@ -392,6 +613,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [profile]);
 
   const stats = useMemo(() => computeRealStats(sessions), [sessions]);
+  const dummyCount = useMemo(
+    () => sessions.filter(s => s.isDummy).length,
+    [sessions],
+  );
 
   const t = useCallback(
     (key: string) => translate(settings.language, key),
@@ -408,6 +633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       profile,
       settings,
       sessions,
+      dummyCount,
       selectedSession,
       selectedExercise,
       stats,
@@ -421,6 +647,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateProfile,
       updateSettings,
       saveSession,
+      deleteSession,
+      clearDummySessions,
+      restoreDummySessions,
       openSession,
       clearSessions,
       signOut,
@@ -432,6 +661,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       profile,
       settings,
       sessions,
+      dummyCount,
       selectedSession,
       selectedExercise,
       stats,
@@ -444,6 +674,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateProfile,
       updateSettings,
       saveSession,
+      deleteSession,
+      clearDummySessions,
+      restoreDummySessions,
       openSession,
       clearSessions,
       signOut,

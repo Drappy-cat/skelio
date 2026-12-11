@@ -144,12 +144,21 @@ export const HomeScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* Ringkasan 7 Hari Terakhir (Data Nyata atau Empty State Jujur) */}
+      {/* Ringkasan 7 Hari Terakhir (Data Nyata / Cache + Pintasan ke Analis Olahraga) */}
       <View style={styles.sectionBlock}>
-        <Text style={styles.sectionEyebrow}>{t('7 HARI TERAKHIR')}</Text>
-        <Text style={[styles.sectionTitle, { marginBottom: 12 }]}>
-          {t('Ringkasan sesi nyata')}
-        </Text>
+        <View style={styles.sectionHeader}>
+          <View>
+            <Text style={styles.sectionEyebrow}>{t('7 HARI TERAKHIR')}</Text>
+            <Text style={styles.sectionTitle}>{t('Ringkasan sesi nyata')}</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => go('analytics')}
+            style={styles.linkAction}>
+            <Text style={styles.linkActionText}>{t('Analis olahraga')}</Text>
+            <AppIcon name="chevronRight" size={16} color={palette.wine} />
+          </Pressable>
+        </View>
 
         {stats.last7DaysAccuracy === null ? (
           <View style={styles.emptySummaryCard}>

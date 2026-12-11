@@ -30,7 +30,9 @@ export type IconName =
   | 'refresh'
   | 'server'
   | 'check'
-  | 'alert';
+  | 'alert'
+  | 'trash'
+  | 'chart';
 
 interface AppIconProps {
   name: IconName;
@@ -394,6 +396,25 @@ export const AppIcon: React.FC<AppIconProps> = ({
           <Ring cx={12} cy={12} r={8.8} {...p} />
           <Seg x1={12} y1={7.5} x2={12} y2={13} {...p} />
           <Ring cx={12} cy={16.5} r={1} {...p} fill />
+        </>
+      )}
+
+      {name === 'trash' && (
+        <>
+          <Seg x1={4.5} y1={6.5} x2={19.5} y2={6.5} {...p} />
+          <Seg x1={9.5} y1={4} x2={14.5} y2={4} {...p} />
+          <Box x={6.5} y={6.5} w={11} h={13.5} rx={2} {...p} />
+          <Seg x1={10} y1={10} x2={10} y2={16.5} {...p} />
+          <Seg x1={14} y1={10} x2={14} y2={16.5} {...p} />
+        </>
+      )}
+
+      {name === 'chart' && (
+        <>
+          <Seg x1={4} y1={19.5} x2={20} y2={19.5} {...p} />
+          <Box x={5.5} y={12} w={3} h={7.5} rx={1} {...p} fill />
+          <Box x={10.5} y={7} w={3} h={12.5} rx={1} {...p} fill />
+          <Box x={15.5} y={4.5} w={3} h={15} rx={1} {...p} fill />
         </>
       )}
     </View>
